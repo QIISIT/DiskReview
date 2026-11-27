@@ -1,0 +1,40 @@
+mod controller;
+
+use diskreview_core::{scan, state::State};
+use slint::ComponentHandle as _;
+use std::error::Error;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+slint::include_modules!();
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.as_slice() {
+        [] => {
+            let app = AppWindow::new()?;
+            controller::connect(&app);
+            app.run()?;
+        }
+        [flag] if flag == "--help" => {
+            println!(
+                "DiskReview\n  diskreview\n  diskreview --scan-json [--folder АБСОЛЮТНЫЙ_ПУТЬ]"
+            );
+        }
+        [flag] if flag == "--scan-json" => scan_json(None)?,
+        [flag, folder_option, folder] if flag == "--scan-json" && folder_option == "--folder" => {
+            scan_json(Some(PathBuf::from(folder)))?;
+        }
+        _ => return Err("используйте diskreview --help для просмотра команд".into()),
+    }
+    Ok(())
+}
+
+fn scan_json(folder: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+    let exclusions = State::read_saved_exclusions()?;
+    let report = scan::run(folder, &exclusions, &AtomicBool::new(false), |_, _| {});
+    serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
+    println!();
+    Ok(())
+}

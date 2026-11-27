@@ -1,0 +1,208 @@
+import { ComboBox } from "std-widgets.slint";
+
+export global Colors {
+    in-out property <bool> light: false;
+    out property <color> canvas: light ? #f7f8f4 : #151714;
+    out property <color> sidebar: light ? #eef1e8 : #1a1d18;
+    out property <color> panel: light ? #ffffff : #1e211c;
+    out property <color> line: light ? #d5ddcf : #343b31;
+    out property <color> ink: light ? #1e251d : #eef2e9;
+    out property <color> mute: light ? #515e4f : #a9b5a5;
+    out property <color> accent: light ? #3b5c24 : #c4f685;
+    out property <color> on-accent: light ? #ffffff : #172510;
+    out property <color> selected: light ? #dfead5 : #303c28;
+    out property <color> protected: light ? #225d67 : #8ed5db;
+    out property <color> hover: light ? #e7ede1 : #272c25;
+}
+
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <image> glyph;
+    in property <bool> tab-style: false;
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <bool> start-aligned: false;
+    callback clicked();
+
+    height: 39px;
+    horizontal-stretch: 0;
+    min-width: 32px;
+    preferred-width: caption.preferred-width + (glyph.width > 0 ? 22px : 0px) + 26px;
+    border-radius: 6px;
+    border-width: enabled && focus.has-focus ? 2px : 1px;
+    border-color: enabled && focus.has-focus ? Colors.accent : (primary || active || start-aligned || tab-style ? transparent : Colors.line);
+    background: !enabled ? Colors.panel : primary ? Colors.accent :
+        active ? (tab-style ? Colors.hover : Colors.selected) : hit.has-hover ? Colors.hover : (start-aligned || tab-style ? transparent : Colors.panel);
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-enabled: enabled;
+    accessible-action-default => { if (enabled) { root.clicked(); } }
+
+    HorizontalLayout {
+        padding-left: root.tab-style ? 7px : 12px;
+        padding-right: root.tab-style ? 7px : 12px;
+        spacing: root.tab-style ? 5px : 8px;
+        alignment: root.start-aligned ? start : center;
+        if root.glyph.width > 0 : Image {
+            source: root.glyph;
+            width: 15px;
+            height: 15px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.active && !root.tab-style ? Colors.accent : Colors.mute;
+        }
+        caption := Text {
+            text: root.label;
+            color: !root.enabled ? Colors.mute : root.primary ? Colors.on-accent :
+                root.active && !root.tab-style ? Colors.accent : Colors.ink;
+            font-size: root.tab-style ? 13px : 14px;
+            font-weight: root.primary || root.active ? 650 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); root.clicked(); }
+    }
+
+    focus := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <int> section;
+    in property <bool> results-available;
+    callback section-requested(int);
+    background: Colors.sidebar;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 5px;
+        HorizontalLayout {
+            height: 64px;
+            padding-left: 4px;
+            spacing: 7px;
+            Image {
+                source: @image-url("icons/brand.svg");
+                height: 25px; width: 25px;
+                y: (parent.height - self.height) / 2;
+                colorize: Colors.accent;
+            }
+            Text {
+                text: "Обзор диска";
+                font-size: 19px; font-weight: 700;
+                color: Colors.ink; vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Action {
+            label: "Главная"; glyph: @image-url("icons/home.svg");
+            active: root.section == 0; start-aligned: true;
+            clicked => { root.section-requested(0); }
+        }
+        Text {
+            text: "Инструменты"; font-size: 12px; color: Colors.mute;
+            height: 30px; x: 9px; vertical-alignment: center;
+        }
+        Action {
+            label: "Очистка файлов"; glyph: @image-url("icons/cleanup.svg");
+            enabled: root.results-available; active: root.section == 1; start-aligned: true;
+            clicked => { root.section-requested(1); }
+        }
+        Action {
+            label: "Личные файлы"; glyph: @image-url("icons/personal.svg");
+            enabled: root.results-available; active: root.section == 2; start-aligned: true;
+            clicked => { root.section-requested(2); }
+        }
+        Rectangle { height: 9px; }
+        Rectangle { height: 1px; background: Colors.line; }
+        Rectangle { height: 6px; }
+        Action {
+            label: "Настройки"; glyph: @image-url("icons/settings.svg");
+            active: root.section == 3; start-aligned: true;
+            clicked => { root.section-requested(3); }
+        }
+        Action {
+            label: "Журнал"; glyph: @image-url("icons/journal.svg");
+            active: root.section == 4; start-aligned: true;
+            clicked => { root.section-requested(4); }
+        }
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            height: 38px;
+            padding-left: 6px;
+            spacing: 7px;
+            Rectangle {
+                height: 6px; width: 6px; border-radius: 3px;
+                y: (parent.height - self.height) / 2;
+                background: Colors.accent;
+            }
+            Text { text: "Режим обзора"; vertical-alignment: center; font-size: 12px; color: Colors.mute; }
+        }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    in-out property <int> profile-index;
+    in property <bool> profile-enabled;
+    in property <bool> light;
+    callback theme-requested(bool);
+    callback profile-requested();
+
+    height: 61px;
+    HorizontalLayout {
+        padding-left: 22px;
+        padding-right: 22px;
+        spacing: 8px;
+        Image {
+            source: @image-url("icons/monitor.svg");
+            width: 18px; height: 18px; y: (parent.height - self.height) / 2;
+            colorize: Colors.mute;
+        }
+        ComboBox {
+            height: 32px;
+            width: 128px;
+            y: (parent.height - self.height) / 2;
+            accessible-label: "Профиль ОС";
+            model: ["Windows", "Linux"];
+            current-index <=> root.profile-index;
+            enabled: root.profile-enabled;
+            horizontal-stretch: 0;
+            selected => { root.profile-requested(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle {
+            height: 36px; width: 195px;
+            y: (parent.height - self.height) / 2;
+            border-width: 1px; border-color: Colors.line; border-radius: 7px;
+            HorizontalLayout {
+                padding: 3px; spacing: 3px;
+                Action {
+                    height: 30px; width: 93px;
+                    label: "Светлая"; glyph: @image-url("icons/sun.svg");
+                    active: root.light; tab-style: true;
+                    clicked => { root.theme-requested(true); }
+                }
+                Action {
+                    height: 30px; width: 93px;
+                    label: "Чёрная"; glyph: @image-url("icons/moon.svg");
+                    active: !root.light; tab-style: true;
+                    clicked => { root.theme-requested(false); }
+                }
+            }
+        }
+    }
+}

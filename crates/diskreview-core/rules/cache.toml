@@ -1,0 +1,10 @@
+schema = 1
+
+[[cache]]
+id = "chromium-simple-entry"
+version = 1
+systems = ["linux", "windows"]
+source = "chromium"
+format = "chromium-simple-v5"
+min_age_days = 30
+reason = "Имя, заголовок и конец записи соответствуют формату Chromium Simple Cache v5."
