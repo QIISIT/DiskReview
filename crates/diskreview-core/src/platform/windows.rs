@@ -72,12 +72,16 @@ pub fn owned(_: &Metadata) -> bool {
     true
 }
 
-pub fn volume_of(path: &Path) -> io::Result<u64> {
+pub fn directory_identity(path: &Path) -> io::Result<Identity> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
-    Ok(identity(&file, &file.metadata()?)?.volume)
+    let meta = file.metadata()?;
+    if !meta.is_dir() || special(&meta) {
+        return Err(io::Error::other("папка изменилась"));
+    }
+    identity(&file, &meta)
 }
 
 pub fn open_file(path: &Path) -> io::Result<File> {

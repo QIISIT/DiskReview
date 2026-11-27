@@ -28,6 +28,10 @@ pub(crate) struct Rule {
     pub reason: String,
 }
 
+pub(crate) fn current() -> Option<Rule> {
+    load_rule(include_str!("../rules/cache.toml"))
+}
+
 pub(crate) fn load_rule(toml_text: &str) -> Option<Rule> {
     let catalog: Catalog = toml::from_str(toml_text).ok()?;
     let [rule] = <[Rule; 1]>::try_from(catalog.cache).ok()?;

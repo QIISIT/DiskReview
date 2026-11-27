@@ -13,7 +13,7 @@ use linux as os;
 #[cfg(target_os = "windows")]
 use windows as os;
 
-pub use os::{contains, identity, open_file, owned, special, volume_of};
+pub use os::{contains, directory_identity, identity, open_file, owned, special};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
@@ -167,7 +167,7 @@ pub fn checked_directory(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub volume: u64,
     pub entry: u64,

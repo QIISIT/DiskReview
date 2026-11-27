@@ -1,10 +1,14 @@
-use crate::{AppWindow, DisplayRow};
+use crate::{AppWindow, ChartRow, DisplayRow, ServiceRow, SystemRow};
 use diskreview_core::{
-    scan::{self, Report, Row, Status},
+    inventory::{self, Inventory},
+    maintenance::{self, Action, Component, Mode, Service},
+    operations::{self, Batch, Outcome},
+    scan::{self, Candidate, Report, Row, Status},
     state::State,
 };
 use slint::{ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,8 +19,10 @@ use std::time::Duration;
 const PAGE: usize = 80;
 
 enum Event {
-    Progress(String, usize),
-    Finished(Report),
+    Progress(String),
+    Scanned(Report, Option<Inventory>),
+    Maintained(Result<String, String>, Option<Inventory>),
+    Cleaned(Result<Batch, String>),
 }
 
 struct Job {
@@ -30,6 +36,11 @@ struct Controller {
     exclusions: Vec<PathBuf>,
     report: Option<Report>,
     selected: Option<usize>,
+    marked: BTreeSet<usize>,
+    inventory: Option<Inventory>,
+    inventory_selected: Option<usize>,
+    pending: Option<Action>,
+    maintenance_notes: Vec<String>,
     page: usize,
     job: Option<Job>,
     _timer: Timer,
@@ -39,14 +50,16 @@ pub fn connect(window: &AppWindow) {
     let mut controller = Controller::default();
     let preferences = State::open().and_then(|state| {
         let light = state.light()?;
+        let retry = state.retry_msi()?;
         let exclusions = state.exclusions()?;
-        Ok((state, light, exclusions))
+        Ok((state, light, retry, exclusions))
     });
     match preferences {
-        Ok((state, light, exclusions)) => {
+        Ok((state, light, retry, exclusions)) => {
             controller.state = Some(state);
             controller.exclusions = exclusions;
             window.set_light(light);
+            window.set_retry_msi(retry);
         }
         Err(error) => window.set_status(format!("Настройки недоступны: {error}").into()),
     }
@@ -60,7 +73,18 @@ pub fn connect(window: &AppWindow) {
     );
     window.set_profile_index(if cfg!(target_os = "windows") { 0 } else { 1 });
     controller.refresh_exclusions(window);
+    window.set_component_names(model(
+        Component::ALL.into_iter().map(|item| item.label().into()),
+    ));
+    window.set_component_effects(model(
+        Component::ALL.into_iter().map(|item| item.effect().into()),
+    ));
+    window.set_inventory_selected(SystemRow {
+        id: -1,
+        ..Default::default()
+    });
     controller.refresh_results(window);
+    controller.refresh_journal(window);
 
     let shared = Rc::new(RefCell::new(controller));
     let weak = window.as_weak();
@@ -87,7 +111,7 @@ pub fn connect(window: &AppWindow) {
     window.on_stop_requested(move || {
         if let (Some(window), Some(job)) = (weak.upgrade(), app.borrow().job.as_ref()) {
             job.stop.store(true, Ordering::Relaxed);
-            window.set_status("Останавливаем проверку…".into());
+            window.set_status("Останавливаем операцию…".into());
         }
     });
 
@@ -118,10 +142,20 @@ pub fn connect(window: &AppWindow) {
     let weak = window.as_weak();
     window.on_section_requested(move |section| {
         if let Some(window) = weak.upgrade() {
-            window.set_section(section);
             let mut controller = app.borrow_mut();
+            controller.clear_confirmation(&window);
+            if section != window.get_section() {
+                controller.inventory_selected = None;
+            }
+            window.set_section(section);
             controller.page = 0;
             controller.refresh_results(&window);
+            match section {
+                3 if window.get_settings_tab() == 3 => controller.refresh_services(&window),
+                4 => controller.refresh_journal(&window),
+                6 | 7 => controller.refresh_inventory(&window),
+                _ => {}
+            }
         }
     });
 
@@ -165,6 +199,53 @@ pub fn connect(window: &AppWindow) {
         })
     });
 
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_mark_selected(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            if ctrl.job.is_some() {
+                return;
+            }
+            if let Some(id) = ctrl.selected.filter(|&id| ctrl.candidate(id).is_some()) {
+                if !ctrl.marked.remove(&id) {
+                    ctrl.marked.insert(id);
+                }
+                ctrl.refresh_results(&window);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_cleanup_requested(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().start_cleanup(&window);
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_trash_requested(move || {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = operations::open_trash()
+        {
+            window.set_status(format!("Корзина недоступна: {error}").into());
+        }
+    });
+
+    let weak = window.as_weak();
+    window.window().on_close_requested(move || {
+        if let Some(window) = weak.upgrade()
+            && window.get_busy()
+        {
+            window.invoke_stop_requested();
+            return slint::CloseRequestResponse::KeepWindowShown;
+        }
+        slint::CloseRequestResponse::HideWindow
+    });
+
+    bind_system(window, &shared);
+
     let weak = window.as_weak();
     window.on_remove_exclusion(move |path| {
         if let Some(window) = weak.upgrade() {
@@ -175,31 +256,302 @@ pub fn connect(window: &AppWindow) {
     });
 }
 
+fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_inventory_filtered(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().refresh_inventory(&window);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_inventory_selected_row(move |id| {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            ctrl.inventory_selected = usize::try_from(id).ok();
+            ctrl.refresh_inventory(&window);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_inventory_location(move || {
+        if let Some(window) = weak.upgrade() {
+            let ctrl = app.borrow();
+            if let Some(path) = ctrl.inventory_path(window.get_section())
+                && let Err(error) = inventory::open_location(path)
+            {
+                window.set_status(format!("Расположение недоступно: {error}").into());
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_inventory_uninstall(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            if !window.get_native_windows() || ctrl.job.is_some() { return; }
+            let selected = ctrl.inventory_selected
+                .and_then(|id| ctrl.inventory.as_ref()?.apps.get(id))
+                .and_then(|item| Some((item.name.clone(), item.msi_product()?.clone())));
+            if let Some((name, product)) = selected {
+                let retry = window.get_retry_msi();
+                let detail = if retry {
+                    "При подтверждённой блокировке приложение получит запрос закрытия. Сохраните документы. После закрытия возможен один повтор."
+                } else { "Удаление выполнит Windows Installer. Дополнительный повтор выключен." };
+                ctrl.confirm(&window, Action::Uninstall { product, retry },
+                    format!("Удалить {name} через MSI?"), detail, "Запустить удаление");
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_retry_changed(move |retry| {
+        if let Some(window) = weak.upgrade() {
+            let ctrl = app.borrow();
+            let saved = ctrl
+                .state
+                .as_ref()
+                .is_some_and(|state| state.set_retry_msi(retry).is_ok());
+            if !saved {
+                window.set_retry_msi(!retry);
+            }
+            window.set_status(
+                if saved {
+                    "Параметр MSI сохранён."
+                } else {
+                    "Параметр MSI не сохранён."
+                }
+                .into(),
+            );
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_settings_requested(move |tab| {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            ctrl.clear_confirmation(&window);
+            window.set_settings_tab(tab);
+            if tab == 3 {
+                ctrl.refresh_services(&window);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_service_requested(move |id, restore| {
+        if let Some(window) = weak.upgrade()
+            && let Some(&service) = usize::try_from(id)
+                .ok()
+                .and_then(|index| Service::ALL.get(index))
+        {
+            let label = if restore {
+                "Подтвердить восстановление"
+            } else {
+                "Подтвердить отключение"
+            };
+            app.borrow_mut().confirm(
+                &window,
+                Action::Service { service, restore },
+                format!(
+                    "{} · {}",
+                    service.label(),
+                    if restore {
+                        "вернуть исходный режим"
+                    } else {
+                        "отключить запуск"
+                    }
+                ),
+                service.effect(),
+                label,
+            );
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_component_requested(move |id| {
+        if let Some(window) = weak.upgrade()
+            && let Some(&component) = usize::try_from(id)
+                .ok()
+                .and_then(|index| Component::ALL.get(index))
+        {
+            app.borrow_mut().confirm(
+                &window,
+                Action::Component(component),
+                format!("Удалить {}?", component.label()),
+                component.effect(),
+                "Подтвердить удаление",
+            );
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_system_requested(move |id| {
+        if let Some(window) = weak.upgrade() {
+            let actions = [
+                Action::InstalledApps,
+                Action::SystemProtection,
+                Action::Storage,
+                Action::DiskCleanup,
+            ];
+            if let Some(action) = usize::try_from(id)
+                .ok()
+                .and_then(|index| actions.into_iter().nth(index))
+            {
+                app.borrow_mut().start_maintenance(&window, action);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_confirm_maintenance(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            if ctrl.job.is_none()
+                && let Some(action) = ctrl.pending.take()
+            {
+                ctrl.clear_confirmation(&window);
+                ctrl.start_maintenance(&window, action);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_cancel_maintenance(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().clear_confirmation(&window);
+        }
+    });
+}
+
 impl Controller {
     fn start(&mut self, window: &AppWindow, folder: &str) {
         if self.job.is_some() {
             return;
         }
+        self.clear_confirmation(window);
         let folder = (!folder.is_empty()).then(|| PathBuf::from(folder));
         let exclusions = self.exclusions.clone();
+        self.launch(
+            window,
+            "Начинаем проверку…",
+            move |stop, send| {
+                let system = folder.is_none();
+                let report = scan::run(folder, &exclusions, stop, |source, entries| {
+                    let _ = send.try_send(Event::Progress(format!(
+                        "Проверяем {source} · записей: {entries}"
+                    )));
+                });
+                let inventory = (system && !stop.load(Ordering::Relaxed)).then(|| {
+                    inventory::read(stop, |message| {
+                        let _ = send.try_send(Event::Progress(message.into()));
+                    })
+                });
+                Event::Scanned(report, inventory)
+            },
+        );
+    }
+
+    fn start_cleanup(&mut self, window: &AppWindow) {
+        if self.job.is_some() || window.get_section() != 5 || !window.get_native_profile() {
+            return;
+        }
+        let plan: Vec<_> = self
+            .marked
+            .iter()
+            .filter_map(|&id| self.candidate(id).cloned())
+            .collect();
+        if plan.is_empty() {
+            return;
+        }
+        self.launch(
+            window,
+            "Перепроверяем выбранные файлы…",
+            move |stop, send| {
+                Event::Cleaned(operations::clean(&plan, stop, |index, total| {
+                    let _ = send.try_send(Event::Progress(format!(
+                        "Переносим в корзину · {index} / {total}"
+                    )));
+                }))
+            },
+        );
+    }
+
+    fn start_maintenance(&mut self, window: &AppWindow, action: Action) {
+        if self.job.is_some() || !window.get_native_windows() {
+            return;
+        }
+        self.launch(
+            window,
+            "Ожидаем результат Windows…",
+            move |stop, send| {
+                let refresh = matches!(&action, Action::Uninstall { .. } | Action::Component(_));
+                let mut progress = |message: &str| {
+                    let _ = send.try_send(Event::Progress(message.into()));
+                };
+                let result = maintenance::perform(action, stop, &mut progress);
+                let inventory = (refresh && result.is_ok() && !stop.load(Ordering::Relaxed))
+                    .then(|| inventory::read(stop, &mut progress));
+                Event::Maintained(result, inventory)
+            },
+        );
+    }
+
+    fn confirm(
+        &mut self,
+        window: &AppWindow,
+        action: Action,
+        title: String,
+        detail: &str,
+        label: &str,
+    ) {
+        if self.job.is_some() || !window.get_native_windows() {
+            return;
+        }
+        self.pending = Some(action);
+        window.set_confirm_title(title.into());
+        window.set_confirm_detail(detail.into());
+        window.set_confirm_label(label.into());
+    }
+
+    fn clear_confirmation(&mut self, window: &AppWindow) {
+        self.pending = None;
+        window.set_confirm_title("".into());
+    }
+
+    fn launch(
+        &mut self,
+        window: &AppWindow,
+        label: &str,
+        run: impl FnOnce(&AtomicBool, &mpsc::SyncSender<Event>) -> Event + Send + 'static,
+    ) {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let (send, events) = mpsc::sync_channel(16);
         if let Err(error) = thread::Builder::new()
-            .name("diskreview-scan".into())
+            .name("diskreview-worker".into())
             .spawn(move || {
-                let report = scan::run(folder, &exclusions, &worker_stop, |source, entries| {
-                    let _ = send.try_send(Event::Progress(source.to_owned(), entries));
-                });
-                let _ = send.send(Event::Finished(report));
+                let event = run(&worker_stop, &send);
+                let _ = send.send(event);
             })
         {
-            window.set_status(format!("Не удалось запустить проверку: {error}").into());
+            window.set_status(format!("Не удалось запустить операцию: {error}").into());
             return;
         }
         self.job = Some(Job { stop, events });
         window.set_busy(true);
-        window.set_status("Начинаем проверку…".into());
+        window.set_status(label.into());
     }
 
     fn poll(&mut self, window: &AppWindow) {
@@ -208,17 +560,20 @@ impl Controller {
         };
         loop {
             match job.events.try_recv() {
-                Ok(Event::Progress(source, entries)) => {
+                Ok(Event::Progress(message)) => {
                     if !job.stop.load(Ordering::Relaxed) {
-                        window
-                            .set_status(format!("Проверяем {source} · записей: {entries}").into());
+                        window.set_status(message.into());
                     }
                 }
-                Ok(Event::Finished(mut report)) => {
+                Ok(Event::Scanned(mut report, inventory)) => {
+                    if let Some(inventory) = inventory {
+                        self.inventory = Some(inventory);
+                        self.inventory_selected = None;
+                    }
                     report
                         .rows
                         .sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
-                    let label = if report.stopped {
+                    let label = if report.stopped || job.stop.load(Ordering::Relaxed) {
                         "Проверка остановлена · частичный отчёт"
                     } else if report.limited
                         || report.skipped_entries > 0
@@ -231,27 +586,302 @@ impl Controller {
                     window.set_status(
                         format!("{label} · источников: {}", report.sources_scanned).into(),
                     );
-                    window.set_notes(model(report.notes.iter().map(|note| note.as_str().into())));
                     window.set_scanned(report.scanned_entries.to_string().into());
                     window.set_has_report(true);
                     self.job = None;
                     self.report = Some(report);
                     self.page = 0;
                     self.selected = None;
+                    self.marked.clear();
+                    self.refresh_journal(window);
                     window.set_busy(false);
-                    window.set_section(1);
+                    if window.get_section() == 0 {
+                        window.set_section(1);
+                    }
+                    self.refresh_inventory(window);
                     self.refresh_results(window);
+                    return;
+                }
+                Ok(Event::Cleaned(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    match result {
+                        Ok(batch) => self.cleanup_finished(window, batch),
+                        Err(error) => {
+                            window.set_status(format!("Не удалось начать перенос: {error}").into())
+                        }
+                    }
+                    return;
+                }
+                Ok(Event::Maintained(result, inventory)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    if let Some(inventory) = inventory {
+                        self.inventory = Some(inventory);
+                        self.inventory_selected = None;
+                    }
+                    let message = result
+                        .unwrap_or_else(|error| format!("Операция Windows остановлена. {error}"));
+                    self.maintenance_notes.push(message.clone());
+                    self.refresh_services(window);
+                    self.refresh_inventory(window);
+                    self.refresh_journal(window);
+                    window.set_status(message.into());
                     return;
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.job = None;
                     window.set_busy(false);
-                    window.set_status("Проверка прервана из-за ошибки.".into());
+                    self.refresh_journal(window);
+                    window.set_status("Операция прервана из-за ошибки.".into());
                     return;
                 }
             }
         }
+    }
+
+    fn refresh_services(&self, window: &AppWindow) {
+        if !window.get_native_windows() || window.get_settings_tab() != 3 {
+            return;
+        }
+        match maintenance::services() {
+            Ok(services) => window.set_services(model(services.into_iter().map(|item| {
+                ServiceRow {
+                    name: item.service.label().into(),
+                    mode: item.current.map(Mode::label).unwrap_or("Недоступна").into(),
+                    detail: format!(
+                        "{} Сохранённый режим · {}",
+                        item.service.effect(),
+                        item.saved.map(Mode::label).unwrap_or("—")
+                    )
+                    .into(),
+                    can_disable: item.current.is_some_and(|mode| mode != Mode::Disabled),
+                    can_restore: item.saved.is_some() && item.current.is_some(),
+                }
+            }))),
+            Err(error) => {
+                window.set_services(model(std::iter::empty()));
+                window.set_status(format!("Сведения о службах недоступны: {error}").into());
+            }
+        }
+    }
+
+    fn refresh_inventory(&mut self, window: &AppWindow) {
+        let section = window.get_section();
+        if !matches!(section, 6 | 7) {
+            return;
+        }
+        let query = window.get_inventory_query().trim().to_lowercase();
+        let mut rows = Vec::new();
+        if let Some(inventory) = &self.inventory {
+            if section == 6 {
+                let now = std::time::SystemTime::now().into();
+                rows.extend(
+                    inventory
+                        .apps
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| {
+                            (!window.get_rare_apps() || item.rarely_used(now))
+                                && item.name.to_lowercase().contains(&query)
+                        })
+                        .map(|(id, item)| SystemRow {
+                            id: id as i32,
+                            name: item.name.as_str().into(),
+                            label: item.activity_text().into(),
+                            detail: item.detail.as_str().into(),
+                            path: path_text(item.path.as_deref()),
+                            uninstallable: item.msi_product().is_some(),
+                        }),
+                );
+            } else {
+                rows.extend(
+                    inventory
+                        .backups
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| {
+                            item.name.to_lowercase().contains(&query)
+                                || item.kind.to_lowercase().contains(&query)
+                        })
+                        .map(|(id, item)| SystemRow {
+                            id: id as i32,
+                            name: item.name.as_str().into(),
+                            label: item.kind.into(),
+                            detail: item.detail.as_str().into(),
+                            path: path_text(item.path.as_deref()),
+                            uninstallable: false,
+                        }),
+                );
+            }
+        }
+        let selected = self
+            .inventory_selected
+            .and_then(|id| rows.iter().find(|row| row.id == id as i32))
+            .cloned();
+        if selected.is_none() {
+            self.inventory_selected = None;
+        }
+        window.set_inventory_selected(selected.unwrap_or(SystemRow {
+            id: -1,
+            ..Default::default()
+        }));
+        window.set_inventory_scanned(self.inventory.is_some());
+        window.set_inventory_rows(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn inventory_path(&self, section: i32) -> Option<&Path> {
+        let id = self.inventory_selected?;
+        let inventory = self.inventory.as_ref()?;
+        if section == 6 {
+            inventory.apps.get(id)?.path.as_deref()
+        } else if section == 7 {
+            inventory.backups.get(id)?.path.as_deref()
+        } else {
+            None
+        }
+    }
+
+    fn cleanup_finished(&mut self, window: &AppWindow, batch: Batch) {
+        let mut outcomes: BTreeMap<_, _> = batch
+            .items
+            .into_iter()
+            .map(|item| (item.path, (item.outcome, item.message)))
+            .collect();
+        let attempted = outcomes.len();
+        let moved = outcomes
+            .values()
+            .filter(|(outcome, _)| *outcome == Outcome::Moved)
+            .count();
+        if let Some(report) = &mut self.report {
+            for (id, row) in report.rows.iter_mut().enumerate() {
+                if let Some((outcome, reason)) = outcomes.remove(&row.path) {
+                    self.marked.remove(&id);
+                    let status = match outcome {
+                        Outcome::Moved => Status::Moved,
+                        Outcome::Verify => Status::Verify,
+                        Outcome::Failed | Outcome::Skipped => Status::Skipped,
+                    };
+                    row.update_after_cleanup(status, reason);
+                }
+            }
+        }
+        window.set_status(
+            format!(
+                "{}В корзине: {moved} · {} · остальных: {}",
+                if batch.stopped {
+                    "Операция остановлена. "
+                } else {
+                    ""
+                },
+                size_text(batch.moved_bytes),
+                attempted - moved,
+            )
+            .into(),
+        );
+        window.set_section(4);
+        self.refresh_journal(window);
+        self.refresh_results(window);
+    }
+
+    fn refresh_journal(&self, window: &AppWindow) {
+        let mut notes: Vec<SharedString> = match self.state.as_ref().map(|state| state.journal()) {
+            Some(Ok(entries)) => entries
+                .into_iter()
+                .map(|entry| {
+                    let caption = match entry.status.as_str() {
+                        "moved" => "В корзине",
+                        "skipped" => "Пропущен",
+                        "failed" => "Ошибка",
+                        _ => "Проверить",
+                    };
+                    format!(
+                        "{caption} · {} UTC
+{}
+{} · {}",
+                        entry.when, entry.path, entry.rule, entry.message
+                    )
+                    .into()
+                })
+                .collect(),
+            Some(Err(error)) => vec![format!("Журнал недоступен: {error}").into()],
+            None => Vec::new(),
+        };
+        if let Some(report) = &self.report {
+            notes.extend(
+                report
+                    .notes
+                    .iter()
+                    .map(|note| SharedString::from(note.as_str())),
+            );
+        }
+        if let Some(inventory) = &self.inventory {
+            notes.extend(
+                inventory
+                    .notes
+                    .iter()
+                    .map(|note| SharedString::from(note.as_str())),
+            );
+        }
+        notes.extend(
+            self.maintenance_notes
+                .iter()
+                .rev()
+                .map(|note| SharedString::from(note.as_str())),
+        );
+        window.set_notes(ModelRc::new(VecModel::from(notes)));
+    }
+
+    fn candidate(&self, id: usize) -> Option<&Candidate> {
+        let row = self.report.as_ref()?.rows.get(id)?;
+        if self.state.is_none() || self.status(row) != Status::Cache {
+            return None;
+        }
+        row.candidate()
+    }
+
+    fn refresh_plan(&mut self, window: &AppWindow) {
+        let marked = std::mem::take(&mut self.marked);
+        self.marked = marked
+            .into_iter()
+            .filter(|&id| self.candidate(id).is_some())
+            .collect();
+        let mut volumes = BTreeMap::<_, u64>::new();
+        let mut total = 0u64;
+        let plan = self
+            .marked
+            .iter()
+            .filter_map(|&id| self.candidate(id))
+            .map(|entry| {
+                let bytes = volumes.entry(entry.volume()).or_default();
+                *bytes = bytes.saturating_add(entry.size());
+                total = total.saturating_add(entry.size());
+                format!(
+                    "{}
+{}",
+                    size_text(entry.size()),
+                    entry.path().display()
+                )
+                .into()
+            })
+            .collect::<Vec<SharedString>>();
+        let by_volume = volumes
+            .iter()
+            .map(|(volume, &size)| format!("Том {volume} · {}", size_text(size)))
+            .collect::<Vec<_>>()
+            .join("   ");
+        window.set_marked_count(plan.len() as i32);
+        window.set_plan_size(
+            format!(
+                "Выбрано: {} · {}
+{by_volume}",
+                plan.len(),
+                size_text(total)
+            )
+            .into(),
+        );
+        window.set_plan(ModelRc::new(VecModel::from(plan)));
     }
 
     fn change_exclusion(&mut self, window: &AppWindow, path: &Path, add: bool) -> bool {
@@ -298,11 +928,25 @@ impl Controller {
     }
 
     fn refresh_results(&mut self, window: &AppWindow) {
+        self.refresh_plan(window);
         let rows = self
             .report
             .as_ref()
             .map(|report| report.rows.as_slice())
             .unwrap_or_default();
+        if window.get_section() == 8 {
+            let largest = rows.first().map_or(1, |row| row.size.max(1));
+            window.set_chart(model(rows.iter().take(15).map(|row| {
+                let status = self.status(row);
+                ChartRow {
+                    name: display_name(row).into(),
+                    amount: size_text(row.size).into(),
+                    label: status.label().into(),
+                    ratio: row.size as f32 / largest as f32,
+                    color_kind: kind_id(status),
+                }
+            })));
+        }
         let query = window.get_query().trim().to_lowercase();
         let filter = if window.get_section() == 2 {
             2
@@ -346,6 +990,7 @@ impl Controller {
             source: row.source.into(),
             status: kind.label().into(),
             kind: kind_id(kind),
+            marked: self.marked.contains(&id),
         })));
         window.set_page_label(if self.report.is_some() {
             format!("{} / {pages} · строк: {}", self.page + 1, matches.len()).into()
@@ -373,6 +1018,8 @@ impl Controller {
         let Some(row) = self.selected_row() else {
             window.set_detail_id(-1);
             window.set_can_protect(false);
+            window.set_can_mark(false);
+            window.set_detail_marked(false);
             return;
         };
         let excluded = scan::is_excluded(&row.path, &self.exclusions);
@@ -397,7 +1044,12 @@ impl Controller {
                 .unwrap_or_default()
                 .into(),
         );
-        window.set_can_protect(!excluded && self.state.is_some());
+        window.set_can_protect(!excluded && self.state.is_some() && row.status != Status::Moved);
+        window.set_can_mark(
+            window.get_section() == 1
+                && self.selected.is_some_and(|id| self.candidate(id).is_some()),
+        );
+        window.set_detail_marked(self.selected.is_some_and(|id| self.marked.contains(&id)));
     }
 }
 
@@ -406,11 +1058,18 @@ fn kind_id(status: Status) -> i32 {
         Status::Cache => 1,
         Status::Protected => 2,
         Status::Skipped => 3,
+        Status::Moved => 4,
+        Status::Verify => 5,
     }
 }
 
 fn model<T: Clone + 'static>(rows: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(rows.collect::<Vec<_>>()))
+}
+
+fn path_text(path: Option<&Path>) -> SharedString {
+    path.map(|path| SharedString::from(path.to_string_lossy().as_ref()))
+        .unwrap_or_default()
 }
 
 fn display_name(row: &Row) -> &str {
