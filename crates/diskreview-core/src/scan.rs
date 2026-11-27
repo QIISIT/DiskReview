@@ -1,4 +1,4 @@
-use crate::platform::{self, Source, SourceKind};
+use crate::platform::{self, Identity, Source, SourceKind};
 use crate::rules::{self, Rule, SIMPLE_RECORD_LEN};
 use serde::Serialize;
 use std::ffi::OsStr;
@@ -20,6 +20,8 @@ pub enum Status {
     Cache,
     Protected,
     Skipped,
+    Moved,
+    Verify,
 }
 
 impl Status {
@@ -28,6 +30,8 @@ impl Status {
             Self::Cache => "Кэш распознан",
             Self::Protected => "Защищён",
             Self::Skipped => "Пропущен",
+            Self::Moved => "В корзине",
+            Self::Verify => "Проверить",
         }
     }
 }
@@ -41,6 +45,43 @@ pub struct Row {
     pub status: Status,
     pub reason: String,
     pub rule: Option<String>,
+    #[serde(skip)]
+    candidate: Option<Candidate>,
+}
+
+impl Row {
+    pub fn update_after_cleanup(&mut self, status: Status, reason: String) {
+        self.status = status;
+        self.reason = reason;
+        self.candidate = None;
+    }
+
+    pub fn candidate(&self) -> Option<&Candidate> {
+        self.candidate.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub(crate) path: PathBuf,
+    pub(crate) root: PathBuf,
+    pub(crate) identity: Identity,
+    parent: Identity,
+    pub(crate) size: u64,
+    modified: SystemTime,
+    pub(crate) rule: String,
+}
+
+impl Candidate {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn volume(&self) -> u64 {
+        self.identity.volume
+    }
+    pub fn size(&self) -> u64 {
+        self.size
+    }
 }
 
 #[derive(Default, Debug, Serialize)]
@@ -73,7 +114,7 @@ pub fn run(
     };
     let mut protected = platform::personal_directories();
     protected.extend(exclusions.iter().cloned());
-    let rule = rules::load_rule(include_str!("../rules/cache.toml"));
+    let rule = rules::current();
     let mut report = Report {
         notes,
         ..Report::default()
@@ -128,10 +169,10 @@ fn scan_source(
     }
     let files = (|| {
         platform::checked_directory(&source.root)?;
-        let volume = platform::volume_of(&source.root)?;
-        Ok::<_, io::Error>((fs::read_dir(&source.root)?, volume))
+        let parent = platform::directory_identity(&source.root)?;
+        Ok::<_, io::Error>((fs::read_dir(&source.root)?, parent))
     })();
-    let (files, volume) = match files {
+    let (files, parent) = match files {
         Ok(result) => result,
         Err(e) if e.kind() == io::ErrorKind::NotFound && source.kind != SourceKind::Review => {
             return;
@@ -166,7 +207,7 @@ fn scan_source(
             }
         };
         let path = entry.path();
-        let result = inspect(&path, source, volume, protected, rule, now);
+        let result = inspect(&path, source, &parent, protected, rule, now);
         match result {
             Ok(Some(row)) => report.rows.push(row),
             Ok(None) => {}
@@ -182,10 +223,10 @@ fn record_error(report: &mut Report, path: &Path, error: io::Error) {
     report.skipped_entries += 1;
 }
 
-fn inspect(
+pub(crate) fn inspect(
     path: &Path,
     source: &Source,
-    volume: u64,
+    parent: &Identity,
     protected: &[PathBuf],
     rule: Option<&Rule>,
     now: SystemTime,
@@ -211,6 +252,7 @@ fn inspect(
         status,
         reason: reason.into(),
         rule,
+        candidate: None,
     };
     if is_excluded(path, protected) {
         return Ok(Some(row(
@@ -243,7 +285,7 @@ fn inspect(
     if !opened.is_file()
         || platform::special(&opened)
         || !platform::owned(&opened)
-        || identity.volume != volume
+        || identity.volume != parent.volume
         || identity.links != 1
     {
         return Ok(Some(row(
@@ -277,7 +319,7 @@ fn inspect(
         }
         header_len += count;
     }
-    let decision = if rules::personal_signature(&header[..header_len]) {
+    let mut decision = if rules::personal_signature(&header[..header_len]) {
         row(
             Status::Protected,
             "Заголовок соответствует личным данным.",
@@ -322,7 +364,62 @@ fn inspect(
             None,
         )));
     }
+    if let Some(rule) = &decision.rule
+        && path.to_str().is_some()
+    {
+        decision.candidate = Some(Candidate {
+            path: path.to_owned(),
+            root: source.root.clone(),
+            identity,
+            parent: parent.clone(),
+            size: after.len(),
+            modified: after.modified()?,
+            rule: rule.clone(),
+        });
+    }
     Ok(Some(decision))
+}
+
+pub(crate) fn same_parent(candidate: &Candidate) -> bool {
+    platform::checked_directory(&candidate.root).is_ok()
+        && platform::directory_identity(&candidate.root)
+            .is_ok_and(|identity| identity == candidate.parent)
+}
+
+pub(crate) fn recheck(
+    candidate: &Candidate,
+    sources: &[Source],
+    exclusions: &[PathBuf],
+) -> io::Result<()> {
+    let source = sources
+        .iter()
+        .find(|source| source.kind == SourceKind::Chromium && source.root == candidate.root)
+        .ok_or_else(|| io::Error::other("источник кэша больше не доступен"))?;
+    if candidate.path.parent() != Some(source.root.as_path())
+        || is_excluded(&candidate.path, exclusions)
+    {
+        return Err(io::Error::other("расположение защищено"));
+    }
+    platform::checked_directory(&source.root)?;
+    let parent = platform::directory_identity(&source.root)?;
+    if parent != candidate.parent {
+        return Err(io::Error::other("папка изменилась после проверки"));
+    }
+    let rule = rules::current();
+    let fresh = inspect(
+        &candidate.path,
+        source,
+        &parent,
+        exclusions,
+        rule.as_ref(),
+        SystemTime::now(),
+    )?;
+    if fresh.and_then(|row| row.candidate).as_ref() != Some(candidate) {
+        return Err(io::Error::other(
+            "файл изменился или больше не соответствует правилу",
+        ));
+    }
+    Ok(())
 }
 
 fn old_enough(metadata: &Metadata, now: SystemTime, days: u64) -> bool {

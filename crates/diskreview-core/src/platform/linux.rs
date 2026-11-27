@@ -29,8 +29,16 @@ pub fn owned(metadata: &Metadata) -> bool {
     metadata.uid() == unsafe { libc::geteuid() }
 }
 
-pub fn volume_of(path: &Path) -> io::Result<u64> {
-    Ok(fs::symlink_metadata(path)?.dev())
+pub fn directory_identity(path: &Path) -> io::Result<Identity> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() || special(&meta) {
+        return Err(io::Error::other("папка изменилась"));
+    }
+    Ok(Identity {
+        volume: meta.dev(),
+        entry: meta.ino(),
+        links: meta.nlink(),
+    })
 }
 
 pub fn open_file(path: &Path) -> io::Result<File> {

@@ -1,5 +1,7 @@
 import { ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
+import { ChartRow, ConfirmAction, InventoryView, ServiceRow, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
+export { ChartRow, ServiceRow, SystemRow }
 
 export struct DisplayRow {
     id: int,
@@ -8,6 +10,7 @@ export struct DisplayRow {
     size: string,
     status: string,
     kind: int,
+    marked: bool,
 }
 
 component ResultLine inherits Rectangle {
@@ -33,7 +36,7 @@ component ResultLine inherits Rectangle {
             alignment: center;
             horizontal-stretch: 1;
             spacing: 3px;
-            Text { text: root.entry.name; font-weight: 650; color: Colors.ink; overflow: elide; }
+            Text { text: (root.entry.marked ? "✓  " : "") + root.entry.name; font-weight: 650; color: Colors.ink; overflow: elide; }
             Text {
                 text: root.entry.source + " · " + root.entry.size;
                 font-size: 12px;
@@ -117,6 +120,40 @@ export component AppWindow inherits Window {
     in property <string> detail-reason;
     in property <string> detail-rule;
     in property <bool> can-protect;
+    in property <bool> can-mark;
+    in property <bool> detail-marked;
+    in property <int> marked-count;
+    in property <[string]> plan;
+    in property <string> plan-size;
+    out property <bool> native-windows: native-profile && os-name == "Windows";
+    in property <[SystemRow]> inventory-rows;
+    in property <SystemRow> inventory-selected;
+    in property <bool> inventory-scanned;
+    in-out property <string> inventory-query;
+    in-out property <bool> rare-apps: true;
+    in property <[ChartRow]> chart;
+    in property <[ServiceRow]> services;
+    in property <[string]> component-names;
+    in property <[string]> component-effects;
+    in-out property <int> settings-tab;
+    in-out property <bool> retry-msi;
+    in property <string> confirm-title;
+    in property <string> confirm-detail;
+    in property <string> confirm-label;
+    callback inventory-filtered();
+    callback inventory_selected_row(int);
+    callback inventory_location();
+    callback inventory_uninstall();
+    callback retry_changed(bool);
+    callback settings_requested(int);
+    callback service_requested(int, bool);
+    callback component_requested(int);
+    callback system_requested(int);
+    callback confirm_maintenance();
+    callback cancel_maintenance();
+    callback mark_selected();
+    callback cleanup_requested();
+    callback trash_requested();
     callback scan_requested(string);
     callback stop_requested();
     callback theme_requested(bool);
@@ -161,7 +198,11 @@ export component AppWindow inherits Window {
                         text: root.section == 0 ? "Состояние диска" :
                             root.section == 1 ? "Очистка файлов" :
                             root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? "Настройки" : "Журнал проверки";
+                            root.section == 3 ? "Настройки" :
+                            root.section == 5 ? "Проверка плана" :
+                            root.section == 6 ? "Приложения" :
+                            root.section == 7 ? "Резервные копии" :
+                            root.section == 8 ? "Карта места" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
@@ -169,8 +210,8 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                         overflow: elide;
                     }
-                    if root.section < 3 : Action {
-                        label: root.busy ? "Остановить" : "Проверить диск";
+                    if root.section < 3 || root.section >= 6 || root.busy : Action {
+                        label: root.busy ? "Остановить" : root.section >= 6 ? "Обновить" : "Проверить диск";
                         enabled: root.native-profile;
                         primary: true;
                         clicked => {
@@ -256,7 +297,7 @@ export component AppWindow inherits Window {
                             edited => { root.filters_changed(); }
                         }
                         if root.section == 1 : ComboBox {
-                            model: ["Все файлы", "Распознанный кэш", "Защищённые", "Пропущенные"];
+                            model: ["Все файлы", "Распознанный кэш", "Защищённые", "Пропущенные", "В корзине", "Проверить"];
                             current-index <=> root.filter;
                             horizontal-stretch: 0;
                             selected => { root.filters_changed(); }
@@ -324,7 +365,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                if root.detail-id >= 0 : Action {
+                                if root.can-mark : Action {
+                                    label: root.detail-marked ? "Убрать из плана" : "Добавить в план";
+                                    enabled: !root.busy;
+                                    clicked => { root.mark_selected(); }
+                                }
+                                if root.detail-id >= 0 && root.can-protect : Action {
                                     label: "Всегда сохранять";
                                     enabled: root.can-protect && !root.busy;
                                     clicked => { root.protect_selected(); }
@@ -337,10 +383,63 @@ export component AppWindow inherits Window {
                         Action { label: "Назад"; enabled: root.has-previous; clicked => { root.page_requested(-1); } }
                         Text { text: root.page-label; horizontal-stretch: 1; color: Colors.mute; vertical-alignment: center; }
                         Action { label: "Дальше"; enabled: root.has-next; clicked => { root.page_requested(1); } }
+                        if root.section == 1 && root.marked-count > 0 : Action {
+                            label: "Проверить план (" + root.marked-count + ")";
+                            primary: true;
+                            enabled: !root.busy;
+                            clicked => { root.section_requested(5); }
+                        }
                     }
                 }
 
-                if root.section == 3 : VerticalLayout {
+                if root.section == 5 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 12px;
+                    Text { text: root.plan-size; color: Colors.accent; font-size: 19px; font-weight: 700; wrap: word-wrap; }
+                    Text {
+                        text: "После подтверждения выбранные файлы будут переданы в системную корзину. Место освободится после её очистки.";
+                        color: Colors.mute; wrap: word-wrap;
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for path in root.plan : Rectangle {
+                            height: item.preferred-height + 18px;
+                            background: Colors.panel;
+                            item := Text {
+                                x: 10px; y: 9px; width: parent.width - 20px;
+                                text: path; color: Colors.ink; wrap: char-wrap;
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Action { label: "Вернуться к выбору"; enabled: !root.busy; clicked => { root.section_requested(1); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action {
+                            label: "Переместить в корзину";
+                            primary: true;
+                            enabled: !root.busy && root.marked-count > 0;
+                            clicked => { root.cleanup_requested(); }
+                        }
+                    }
+                }
+
+                if root.section == 3 && root.native-windows : VerticalLayout {
+                    spacing: 1px;
+                    HorizontalLayout {
+                        spacing: 3px;
+                        for tab[index] in ["Защита", "Удаление программ", "Компоненты", "Службы", "Очистка Windows"] : VerticalLayout {
+                            horizontal-stretch: 0;
+                            Action {
+                                label: tab; tab-style: true; active: root.settings-tab == index;
+                                enabled: !root.busy; clicked => { root.settings_requested(index); }
+                            }
+                            Rectangle { height: 2px; background: root.settings-tab == index ? Colors.accent : Colors.line; }
+                        }
+                    }
+                    Rectangle { height: 1px; background: Colors.line; }
+                }
+                if root.section == 3 && (root.settings-tab == 0 || !root.native-windows) : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 12px;
                     Text { text: "Защита файлов"; font-size: 17px; font-weight: 650; color: Colors.ink; }
@@ -374,12 +473,56 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.section == 3 && root.native-windows && root.settings-tab > 0 : WindowsSettings {
+                    vertical-stretch: 1;
+                    tab: root.settings-tab; busy: root.busy; retry <=> root.retry-msi;
+                    services: root.services;
+                    component-names: root.component-names; component-effects: root.component-effects;
+                    confirm-title: root.confirm-title; confirm-detail: root.confirm-detail; confirm-label: root.confirm-label;
+                    retry-changed(value) => { root.retry_changed(value); }
+                    service-request(id, restore) => { root.service_requested(id, restore); }
+                    component-request(id) => { root.component_requested(id); }
+                    system-request(id) => { root.system_requested(id); }
+                    confirm => { root.confirm_maintenance(); }
+                    cancel => { root.cancel_maintenance(); }
+                }
+
+                if root.section == 6 || root.section == 7 : InventoryView {
+                    vertical-stretch: 1;
+                    rows: root.inventory-rows; selected: root.inventory-selected;
+                    applications: root.section == 6; native-windows: root.native-windows;
+                    busy: root.busy || root.confirm-title != ""; scanned: root.inventory-scanned;
+                    rare <=> root.rare-apps; query <=> root.inventory-query;
+                    filter-requested => { root.inventory-filtered(); }
+                    selected-row(id) => { root.inventory_selected_row(id); }
+                    open-location => { root.inventory_location(); }
+                    uninstall => { root.inventory_uninstall(); }
+                    system-action => { root.system_requested(root.section == 6 ? 0 : 1); }
+                }
+
+                if root.section == 6 && root.confirm-title != "" : ConfirmAction {
+                    heading: root.confirm-title; detail: root.confirm-detail; confirm-label: root.confirm-label;
+                    enabled: !root.busy;
+                    confirmed => { root.confirm_maintenance(); }
+                    cancelled => { root.cancel_maintenance(); }
+                }
+
+                if root.section == 8 : SpaceMap {
+                    vertical-stretch: 1;
+                    rows: root.chart;
+                }
+
                 if root.section == 4 : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 10px;
-                    Text {
-                        text: root.notes.length > 0 ? "Пропуски и сообщения текущей проверки" : "Сообщений текущей проверки нет.";
-                        color: Colors.mute; wrap: word-wrap;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: root.notes.length > 0 ? "Операции очистки и результаты проверки" : "Записей пока нет.";
+                            color: Colors.mute; wrap: word-wrap; horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Action { label: "Открыть корзину"; clicked => { root.trash_requested(); } }
                     }
                     ListView {
                         vertical-stretch: 1;

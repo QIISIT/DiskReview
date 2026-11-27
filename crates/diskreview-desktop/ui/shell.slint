@@ -127,6 +127,21 @@ export component Sidebar inherits Rectangle {
             enabled: root.results-available; active: root.section == 2; start-aligned: true;
             clicked => { root.section-requested(2); }
         }
+        Action {
+            label: "Приложения"; glyph: @image-url("icons/applications.svg");
+            enabled: root.results-available; active: root.section == 6; start-aligned: true;
+            clicked => { root.section-requested(6); }
+        }
+        Action {
+            label: "Резервные копии"; glyph: @image-url("icons/backups.svg");
+            enabled: root.results-available; active: root.section == 7; start-aligned: true;
+            clicked => { root.section-requested(7); }
+        }
+        Action {
+            label: "Карта места"; glyph: @image-url("icons/space.svg");
+            enabled: root.results-available; active: root.section == 8; start-aligned: true;
+            clicked => { root.section-requested(8); }
+        }
         Rectangle { height: 9px; }
         Rectangle { height: 1px; background: Colors.line; }
         Rectangle { height: 6px; }
@@ -150,7 +165,7 @@ export component Sidebar inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 background: Colors.accent;
             }
-            Text { text: "Режим обзора"; vertical-alignment: center; font-size: 12px; color: Colors.mute; }
+            Text { text: "Локальный профиль"; vertical-alignment: center; font-size: 12px; color: Colors.mute; }
         }
     }
 }

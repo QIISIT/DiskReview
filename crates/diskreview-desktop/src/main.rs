@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod controller;
 
 use diskreview_core::{scan, state::State};
@@ -19,8 +24,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         [flag] if flag == "--help" => {
             println!(
-                "DiskReview\n  diskreview\n  diskreview --scan-json [--folder АБСОЛЮТНЫЙ_ПУТЬ]"
+                "DiskReview\n  diskreview\n  diskreview --licenses\n  diskreview --scan-json [--folder АБСОЛЮТНЫЙ_ПУТЬ]"
             );
+        }
+        [flag] if flag == "--licenses" => {
+            print!("{}", include_str!("../ui/icons/LICENSE-Lucide.txt"));
         }
         [flag] if flag == "--scan-json" => scan_json(None)?,
         [flag, folder_option, folder] if flag == "--scan-json" && folder_option == "--folder" => {

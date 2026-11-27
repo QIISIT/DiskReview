@@ -1,0 +1,269 @@
+import { ListView, LineEdit, CheckBox, ScrollView } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+
+export struct SystemRow {
+    id: int,
+    name: string,
+    label: string,
+    detail: string,
+    path: string,
+    uninstallable: bool,
+}
+
+export struct ServiceRow {
+    name: string,
+    mode: string,
+    detail: string,
+    can-disable: bool,
+    can-restore: bool,
+}
+
+export struct ChartRow {
+    name: string,
+    amount: string,
+    label: string,
+    ratio: float,
+    color-kind: int,
+}
+
+export component InventoryView inherits VerticalLayout {
+    in property <[SystemRow]> rows;
+    in property <SystemRow> selected;
+    in property <bool> applications;
+    in property <bool> native-windows;
+    in property <bool> busy;
+    in property <bool> scanned;
+    in-out property <string> query;
+    in-out property <bool> rare;
+    callback filter-requested();
+    callback selected-row(int);
+    callback open-location();
+    callback uninstall();
+    callback system-action();
+
+    spacing: 9px;
+    HorizontalLayout {
+        spacing: 10px;
+        LineEdit {
+            placeholder-text: "Поиск по имени";
+            text <=> root.query;
+            edited => { root.filter-requested(); }
+        }
+        if root.applications : CheckBox {
+            text: "Активность старше 90 дней";
+            checked <=> root.rare;
+            toggled => { root.filter-requested(); }
+        }
+    }
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 10px;
+        Rectangle {
+            background: Colors.panel;
+            border-width: 1px; border-color: Colors.line; border-radius: 8px;
+            horizontal-stretch: 4;
+            if root.rows.length > 0 : ListView {
+                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                for row in root.rows : Action {
+                    label: row.name + "   ·   " + row.label;
+                    active: root.selected.id == row.id;
+                    start-aligned: true;
+                    clicked => { root.selected-row(row.id); }
+                }
+            }
+            if root.rows.length == 0 : Text {
+                x: 12px; y: 12px; width: parent.width - 24px;
+                color: Colors.mute; wrap: word-wrap;
+                text: root.busy ? "Читаем сведения…" :
+                    root.scanned ? "По этим условиям ничего не найдено." : "Запустите проверку, чтобы получить сведения.";
+            }
+        }
+        Rectangle {
+            min-width: 193px; max-width: 250px; preferred-width: 245px;
+            horizontal-stretch: 1;
+            border-width: 1px; border-color: Colors.line; border-radius: 8px;
+            background: Colors.panel;
+            VerticalLayout {
+                padding: 12px; spacing: 9px;
+                Text { text: "Сведения"; color: Colors.ink; font-weight: 700; font-size: 16px; }
+                if root.selected.id >= 0 : ScrollView {
+                    vertical-stretch: 1; viewport-width: self.visible-width;
+                    VerticalLayout {
+                        width: parent.visible-width; alignment: start; spacing: 8px;
+                        Text { text: root.selected.name; color: Colors.ink; font-weight: 650; wrap: char-wrap; }
+                        Text {
+                            text: root.applications ? "Последняя отметка · " + root.selected.label : root.selected.label;
+                            color: Colors.accent; wrap: word-wrap;
+                        }
+                        Text { text: root.selected.detail; color: Colors.ink; wrap: word-wrap; }
+                        Text { text: root.selected.path; color: Colors.mute; font-size: 12px; wrap: char-wrap; }
+                    }
+                }
+                if root.selected.id >= 0 && root.selected.path != "" : Action {
+                    label: "Открыть расположение"; enabled: !root.busy; clicked => { root.open-location(); }
+                }
+                if root.native-windows && root.applications && root.selected.uninstallable : Action {
+                    label: "Удалить через MSI…"; enabled: !root.busy; clicked => { root.uninstall(); }
+                }
+                if root.native-windows : Action {
+                    label: root.applications ? "Приложения Windows" : "Защита системы";
+                    enabled: !root.busy; clicked => { root.system-action(); }
+                }
+                if root.selected.id < 0 : Rectangle { vertical-stretch: 1; }
+            }
+        }
+    }
+}
+
+export component ConfirmAction inherits VerticalLayout {
+    in property <string> heading;
+    in property <string> detail;
+    in property <string> confirm-label;
+    in property <bool> enabled: true;
+    callback confirmed();
+    callback cancelled();
+    spacing: 11px;
+    HorizontalLayout {
+        spacing: 10px;
+        Rectangle { width: 3px; background: Colors.accent; }
+        VerticalLayout {
+            padding-top: 8px; padding-bottom: 8px; spacing: 6px;
+            Text { text: root.heading; color: Colors.ink; font-weight: 700; wrap: word-wrap; font-size: 16px; }
+            Text { text: root.detail; color: Colors.mute; wrap: word-wrap; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Action { label: "Отмена"; enabled: root.enabled; clicked => { root.cancelled(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Action { label: root.confirm-label; enabled: root.enabled; primary: true; clicked => { root.confirmed(); } }
+    }
+}
+
+export component WindowsSettings inherits VerticalLayout {
+    in property <int> tab;
+    in property <bool> busy;
+    in-out property <bool> retry;
+    in property <[ServiceRow]> services;
+    in property <[string]> component-names;
+    in property <[string]> component-effects;
+    in-out property <int> service-index: -1;
+    in-out property <int> component-index: -1;
+    in property <string> confirm-title;
+    in property <string> confirm-detail;
+    in property <string> confirm-label;
+    callback retry-changed(bool);
+    callback service-request(int, bool);
+    callback component-request(int);
+    callback system-request(int);
+    callback confirm();
+    callback cancel();
+
+    spacing: 13px;
+
+    if root.tab == 1 : VerticalLayout {
+        spacing: 10px;
+        Text { text: "Если Windows Installer сообщает, что файл занят"; color: Colors.ink; font-size: 17px; font-weight: 700; wrap: word-wrap; }
+        CheckBox {
+            text: "Запросить закрытие окна и один повтор MSI";
+            checked <=> root.retry;
+            enabled: !root.busy;
+            toggled => { root.retry-changed(self.checked); }
+        }
+        Text {
+            text: "При подтверждённой блокировке DiskReview отправляет обычный запрос закрытия и ждёт до 25 секунд. Параметр действует со следующего удаления.";
+            color: Colors.mute; wrap: word-wrap;
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+    if root.tab == 2 : VerticalLayout {
+        spacing: 5px;
+        for name[index] in root.component-names : Action {
+            label: name; active: root.component-index == index; start-aligned: true;
+            enabled: !root.busy && root.confirm-title == "";
+            clicked => { root.component-index = index; }
+        }
+        if root.component-index >= 0 && root.confirm-title == "" : VerticalLayout {
+            spacing: 8px;
+            Text { text: root.component-effects[root.component-index]; color: Colors.mute; wrap: word-wrap; }
+            Action { label: "Удалить выбранное приложение…"; enabled: !root.busy; clicked => { root.component-request(root.component-index); } }
+        }
+        if root.confirm-title == "" : Action { label: "Открыть установленные приложения"; enabled: !root.busy; clicked => { root.system-request(0); } }
+    }
+    if root.tab == 3 : VerticalLayout {
+        spacing: 5px;
+        Text { text: "Запуск необязательных служб"; font-size: 18px; color: Colors.ink; font-weight: 700; }
+        for service[index] in root.services : VerticalLayout {
+            Action {
+                label: service.name + "   ·   " + service.mode;
+                active: root.service-index == index; start-aligned: true;
+                enabled: !root.busy && root.confirm-title == "";
+                clicked => { root.service-index = index; }
+            }
+            Rectangle { height: 1px; background: Colors.line; }
+        }
+        if root.service-index >= 0 && root.service-index < root.services.length && root.confirm-title == "" : VerticalLayout {
+            spacing: 10px;
+            Text { text: root.services[root.service-index].detail; color: Colors.mute; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 8px;
+                Action {
+                    label: "Отключить запуск…";
+                    enabled: !root.busy && root.services[root.service-index].can-disable;
+                    clicked => { root.service-request(root.service-index, false); }
+                }
+                Action {
+                    label: "Вернуть исходный режим…";
+                    enabled: !root.busy && root.services[root.service-index].can-restore;
+                    clicked => { root.service-request(root.service-index, true); }
+                }
+            }
+        }
+    }
+    if root.tab == 4 : VerticalLayout {
+        spacing: 10px;
+        Text { text: "Временные и системные файлы"; font-size: 17px; color: Colors.ink; font-weight: 700; }
+        Text {
+            text: "Категории и размер рассчитает Windows. Перед очисткой проверьте «Загрузки» и возможность отката к предыдущей установке.";
+            color: Colors.mute; wrap: word-wrap;
+        }
+        Action { label: "Открыть хранилище Windows"; enabled: !root.busy; clicked => { root.system-request(2); } }
+        Action { label: "Выбрать категории в «Очистке диска»…"; enabled: !root.busy; clicked => { root.system-request(3); } }
+    }
+    if root.confirm-title != "" : ConfirmAction {
+        heading: root.confirm-title; detail: root.confirm-detail; confirm-label: root.confirm-label;
+        enabled: !root.busy;
+        confirmed => { root.confirm(); } cancelled => { root.cancel(); }
+    }
+    Rectangle { vertical-stretch: 1; }
+}
+
+export component SpaceMap inherits VerticalLayout {
+    in property <[ChartRow]> rows;
+    spacing: 10px;
+    Text {
+        text: root.rows.length > 0 ? "Крупнейшие файлы из текущей проверки" : "Запустите проверку, чтобы увидеть объёмы.";
+        color: Colors.mute; wrap: word-wrap;
+    }
+    ListView {
+        vertical-stretch: 1;
+        for row in root.rows : Rectangle {
+            height: 54px;
+            VerticalLayout {
+                padding: 5px; spacing: 4px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: row.name; color: Colors.ink; overflow: elide; horizontal-stretch: 1; }
+                    Text { text: row.label + " · " + row.amount; color: Colors.mute; }
+                }
+                Rectangle {
+                    height: 8px; background: Colors.line; border-radius: 3px;
+                    Rectangle {
+                        width: parent.width * row.ratio; height: parent.height; border-radius: 3px;
+                        background: row.color-kind == 1 ? Colors.accent : row.color-kind == 2 ? Colors.protected : Colors.mute;
+                    }
+                }
+            }
+        }
+    }
+}
