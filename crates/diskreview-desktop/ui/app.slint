@@ -1,0 +1,408 @@
+import { ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Action, Colors, Sidebar, TopBar } from "shell.slint";
+
+export struct DisplayRow {
+    id: int,
+    name: string,
+    source: string,
+    size: string,
+    status: string,
+    kind: int,
+}
+
+component ResultLine inherits Rectangle {
+    in property <DisplayRow> entry;
+    in property <bool> active;
+    callback picked();
+
+    height: 54px;
+    border-radius: 5px;
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Colors.accent;
+    background: active ? Colors.selected : hit.has-hover ? Colors.hover : Colors.panel;
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: root.entry.name + " · " + root.entry.status;
+    accessible-action-default => { root.picked(); }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 3px;
+            Text { text: root.entry.name; font-weight: 650; color: Colors.ink; overflow: elide; }
+            Text {
+                text: root.entry.source + " · " + root.entry.size;
+                font-size: 12px;
+                color: Colors.mute;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.entry.status;
+            color: root.entry.kind == 1 ? Colors.accent : root.entry.kind == 2 ? Colors.protected : Colors.mute;
+            font-size: 12px;
+            horizontal-stretch: 0;
+            vertical-alignment: center;
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { focus.focus(); root.picked(); } }
+    focus := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.picked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component Metric inherits Rectangle {
+    in property <string> caption;
+    in property <string> value;
+    in property <color> emphasis: Colors.ink;
+    background: Colors.panel;
+    border-width: 1px;
+    border-color: Colors.line;
+    border-radius: 9px;
+    height: 108px;
+    horizontal-stretch: 1;
+    VerticalLayout {
+        padding: 15px;
+        alignment: center;
+        spacing: 6px;
+        Text { text: root.value; font-size: 28px; font-weight: 700; color: root.emphasis; overflow: elide; }
+        Text { text: root.caption; font-size: 13px; color: Colors.mute; wrap: word-wrap; }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Обзор диска";
+    preferred-width: 1100px;
+    preferred-height: 690px;
+    min-width: 750px;
+    min-height: 560px;
+    background: Colors.canvas;
+    default-font-size: 14px;
+
+    in-out property <bool> light <=> Colors.light;
+    in-out property <int> section: 0;
+    in-out property <string> query;
+    in-out property <int> filter: 0;
+    in property <string> os-name;
+    in-out property <int> profile-index;
+    out property <bool> native-profile: profile-index == (os-name == "Windows" ? 0 : 1);
+    in property <bool> busy;
+    in property <bool> has-report;
+    in property <string> status: "Готово к проверке";
+    in property <string> scanned: "—";
+    in property <string> cache-size: "—";
+    in property <string> protected-count: "—";
+    in property <[DisplayRow]> results;
+    in property <[string]> exclusions;
+    in property <[string]> notes;
+    in property <string> page-label;
+    in property <bool> has-previous;
+    in property <bool> has-next;
+    in property <int> detail-id: -1;
+    in property <string> detail-name;
+    in property <string> detail-path;
+    in property <string> detail-status;
+    in property <int> detail-kind;
+    in property <string> detail-reason;
+    in property <string> detail-rule;
+    in property <bool> can-protect;
+    callback scan_requested(string);
+    callback stop_requested();
+    callback theme_requested(bool);
+    callback filters_changed();
+    callback section_requested(int);
+    callback page_requested(int);
+    callback row_selected(int);
+    callback protect_selected();
+    callback add_exclusion(string) -> bool;
+    callback remove_exclusion(string);
+
+    changed light => { Palette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
+    init => { Palette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
+
+    HorizontalLayout {
+        Sidebar {
+            min-width: 172px;
+            preferred-width: 206px;
+            max-width: 206px;
+            horizontal-stretch: 1;
+            section: root.section;
+            results-available: root.native-profile;
+            section-requested(section) => { root.section_requested(section); }
+        }
+        Rectangle { width: 1px; background: Colors.line; }
+        VerticalLayout {
+            horizontal-stretch: 5;
+            TopBar {
+                profile-index <=> root.profile-index;
+                profile-enabled: !root.busy;
+                light: root.light;
+                theme-requested(light) => { root.theme_requested(light); }
+                profile-requested => { root.section_requested(0); }
+            }
+            Rectangle { height: 1px; background: Colors.line; }
+            VerticalLayout {
+                padding: 22px;
+                spacing: 16px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: root.section == 0 ? "Состояние диска" :
+                            root.section == 1 ? "Очистка файлов" :
+                            root.section == 2 ? "Личные файлы" :
+                            root.section == 3 ? "Настройки" : "Журнал проверки";
+                        font-size: 27px;
+                        font-weight: 700;
+                        color: Colors.ink;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if root.section < 3 : Action {
+                        label: root.busy ? "Остановить" : "Проверить диск";
+                        enabled: root.native-profile;
+                        primary: true;
+                        clicked => {
+                            if root.busy { root.stop_requested(); }
+                            else { root.scan_requested(""); }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Colors.line; }
+
+                if root.section == 0 && !root.native-profile : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 14px;
+                    Text {
+                        text: root.profile-index == 0 ? "Профиль Windows" : "Профиль Linux";
+                        font-size: 18px; font-weight: 650; color: Colors.ink;
+                    }
+                    Text {
+                        text: root.profile-index == 0 ?
+                            "Пользовательские каталоги Chrome, Chromium, Edge и Temp." :
+                            "Пользовательские каталоги Chrome, Chromium, Edge и /tmp.";
+                        color: Colors.mute; wrap: word-wrap;
+                    }
+                    Text {
+                        text: "Чтобы запустить проверку, откройте DiskReview в выбранной системе.";
+                        color: Colors.mute; wrap: word-wrap;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+                if root.section == 0 && root.native-profile : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 18px;
+                    Text {
+                        text: "Обзор файлов в известных каталогах";
+                        font-size: 17px; font-weight: 650; color: Colors.ink;
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Metric { caption: "Проверено записей"; value: root.scanned; }
+                        Metric { caption: "Объём распознанного кэша"; value: root.cache-size; emphasis: Colors.accent; }
+                        Metric { caption: "Защищено файлов"; value: root.protected-count; emphasis: Colors.protected; }
+                    }
+                    Text {
+                        text: root.profile-index == 0 ?
+                            "Источники · пользовательские каталоги Chrome, Chromium, Edge и Temp." :
+                            "Источники · пользовательские каталоги Chrome, Chromium, Edge и /tmp.";
+                        color: Colors.mute;
+                        wrap: word-wrap;
+                    }
+                    if root.has-report : Action {
+                        label: "Открыть результаты";
+                        horizontal-stretch: 0;
+                        clicked => { root.section_requested(1); }
+                    }
+                    Text {
+                        text: "Обзор отдельной папки";
+                        font-size: 17px; font-weight: 650; color: Colors.ink;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        folder := LineEdit { placeholder-text: "Абсолютный путь к папке"; enabled: !root.busy; }
+                        Action {
+                            label: "Открыть обзор";
+                            enabled: !root.busy && folder.text != "";
+                            clicked => { root.scan_requested(folder.text); }
+                        }
+                    }
+                    Text {
+                        text: "Проверяются файлы верхнего уровня. В режиме обзора файлы остаются на месте.";
+                        color: Colors.mute; wrap: word-wrap;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+
+                if root.section == 1 || root.section == 2 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit {
+                            placeholder-text: "Имя или путь";
+                            text <=> root.query;
+                            edited => { root.filters_changed(); }
+                        }
+                        if root.section == 1 : ComboBox {
+                            model: ["Все файлы", "Распознанный кэш", "Защищённые", "Пропущенные"];
+                            current-index <=> root.filter;
+                            horizontal-stretch: 0;
+                            selected => { root.filters_changed(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        vertical-stretch: 1;
+                        Rectangle {
+                            horizontal-stretch: 4;
+                            border-radius: 8px;
+                            background: Colors.panel;
+                            border-width: 1px;
+                            border-color: Colors.line;
+                            if root.results.length > 0 : ListView {
+                                x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                                for item in root.results : ResultLine {
+                                    entry: item;
+                                    active: root.detail-id == item.id;
+                                    picked => { root.row_selected(item.id); }
+                                }
+                            }
+                            if root.results.length == 0 : Text {
+                                x: 14px; y: 12px; width: parent.width - 28px;
+                                text: root.busy ? "Идёт проверка…" :
+                                      root.has-report ? "По этим условиям файлы не найдены." : "Запустите проверку, чтобы увидеть результаты.";
+                                color: Colors.mute; wrap: word-wrap;
+                            }
+                        }
+                        Rectangle {
+                            min-width: 192px;
+                            preferred-width: 250px;
+                            max-width: 250px;
+                            horizontal-stretch: 1;
+                            border-radius: 8px;
+                            background: Colors.panel;
+                            border-width: 1px;
+                            border-color: Colors.line;
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 7px;
+                                Text { text: "Сведения"; font-weight: 700; color: Colors.ink; font-size: 16px; }
+                                if root.detail-id < 0 : Text {
+                                    text: "Выберите файл, чтобы открыть путь и причину.";
+                                    color: Colors.mute; wrap: word-wrap;
+                                }
+                                if root.detail-id >= 0 : ScrollView {
+                                    vertical-stretch: 1;
+                                    viewport-width: self.visible-width;
+                                    VerticalLayout {
+                                        width: parent.visible-width;
+                                        alignment: start;
+                                        spacing: 9px;
+                                        Text { text: root.detail-name; font-weight: 650; color: Colors.ink; wrap: char-wrap; }
+                                        Text {
+                                            text: root.detail-status;
+                                            font-weight: 650;
+                                            color: root.detail-kind == 1 ? Colors.accent : root.detail-kind == 2 ? Colors.protected : Colors.mute;
+                                            wrap: word-wrap;
+                                        }
+                                        Text { text: root.detail-reason; color: Colors.ink; wrap: word-wrap; }
+                                        Text { text: root.detail-path; color: Colors.mute; font-size: 12px; wrap: char-wrap; }
+                                        if root.detail-rule != "" : Text {
+                                            text: root.detail-rule; color: Colors.mute; font-size: 11px; wrap: char-wrap;
+                                        }
+                                    }
+                                }
+                                if root.detail-id >= 0 : Action {
+                                    label: "Всегда сохранять";
+                                    enabled: root.can-protect && !root.busy;
+                                    clicked => { root.protect_selected(); }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Action { label: "Назад"; enabled: root.has-previous; clicked => { root.page_requested(-1); } }
+                        Text { text: root.page-label; horizontal-stretch: 1; color: Colors.mute; vertical-alignment: center; }
+                        Action { label: "Дальше"; enabled: root.has-next; clicked => { root.page_requested(1); } }
+                    }
+                }
+
+                if root.section == 3 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 12px;
+                    Text { text: "Защита файлов"; font-size: 17px; font-weight: 650; color: Colors.ink; }
+                    Text {
+                        text: "Исключённые файлы и папки защищены при следующей проверке.";
+                        color: Colors.mute; wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        exclude := LineEdit { placeholder-text: "Абсолютный путь"; enabled: !root.busy; }
+                        Action {
+                            label: "Добавить исключение";
+                            enabled: !root.busy && exclude.text != "";
+                            clicked => { if root.add_exclusion(exclude.text) { exclude.text = ""; } }
+                        }
+                    }
+                    if root.exclusions.length == 0 : Text { text: "Пользовательских исключений пока нет."; color: Colors.mute; }
+                    ListView {
+                        vertical-stretch: 1;
+                        for path in root.exclusions : Rectangle {
+                            height: 47px;
+                            background: Colors.panel;
+                            HorizontalLayout {
+                                padding: 4px;
+                                padding-left: 10px;
+                                spacing: 8px;
+                                Text { text: path; horizontal-stretch: 1; color: Colors.ink; vertical-alignment: center; overflow: elide; }
+                                Action { label: "Убрать"; enabled: !root.busy; clicked => { root.remove_exclusion(path); } }
+                            }
+                        }
+                    }
+                }
+
+                if root.section == 4 : VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 10px;
+                    Text {
+                        text: root.notes.length > 0 ? "Пропуски и сообщения текущей проверки" : "Сообщений текущей проверки нет.";
+                        color: Colors.mute; wrap: word-wrap;
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for message in root.notes : Rectangle {
+                            height: line.preferred-height + 20px;
+                            background: Colors.panel;
+                            line := Text {
+                                x: 10px; y: 10px; width: parent.width - 20px;
+                                text: message; color: Colors.ink; wrap: char-wrap;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Colors.line; }
+                Text {
+                    text: root.status;
+                    height: 27px;
+                    color: Colors.mute;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}
