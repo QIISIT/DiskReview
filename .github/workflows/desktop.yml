@@ -31,12 +31,18 @@ jobs:
         if: runner.os == 'Linux'
         env:
           DISKREVIEW_TEST_GVFS: '1'
-        run: dbus-run-session -- cargo test --locked --workspace
+        run: dbus-run-session -- cargo test --release --locked --workspace
       - name: Run Windows checks
         if: runner.os == 'Windows'
-        run: cargo test --locked --workspace
-      - name: Build release packages
+        env:
+          RUSTFLAGS: -Ctarget-feature=+crt-static
+        run: cargo test --release --locked --workspace --target x86_64-pc-windows-msvc
+      - name: Package Linux
+        if: runner.os == 'Linux'
         run: python scripts/package.py
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: python scripts/package.py --target x86_64-pc-windows-msvc
       - name: Verify the extracted Linux package
         if: runner.os == 'Linux'
         shell: bash

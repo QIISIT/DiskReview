@@ -11,3 +11,6 @@ Portable и установленная версия используют оди�
 
 SHA-256 указаны рядом с файлами выпуска на GitHub.
 https://github.com/QIISIT/projector/releases
+
+Приложение распространяется по GNU GPL 3.0. Текст в LICENSE.txt.
+Исходники и инструкции сборки: https://github.com/QIISIT/projector

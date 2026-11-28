@@ -87,7 +87,7 @@ trap 'rm -rf -- "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir -- "$stage/app"
 install -m 755 -- "$src/diskreview" "$src/start.sh" "$src/uninstall.sh" "$stage/app/"
-install -m 644 -- "$src/README.txt" "$src/INSTALL.md" "$src/LICENSE-Lucide.txt" "$src/DiskReview.svg" "$stage/app/"
+install -m 644 -- "$src/README.txt" "$src/INSTALL.md" "$src/LICENSE.txt" "$src/LICENSE-Lucide.txt" "$src/DiskReview.svg" "$stage/app/"
 : > "$stage/app/.diskreview-install"
 
 launcher=$(printf '%s' "$app_dir/start.sh" | sed -e 's/\\/\\\\\\\\/g' -e 's/["$\x60]/\\\\&/g' -e 's/%/%%/g')
@@ -105,7 +105,7 @@ Terminal=false
 Categories=System;Utility;
 DESKTOP
 if [ -d "$app_dir" ]; then
-    for file in diskreview start.sh uninstall.sh README.txt INSTALL.md LICENSE-Lucide.txt DiskReview.svg; do
+    for file in diskreview start.sh uninstall.sh README.txt INSTALL.md LICENSE.txt LICENSE-Lucide.txt DiskReview.svg; do
         mv -fT -- "$stage/app/$file" "$app_dir/$file"
     done
 else

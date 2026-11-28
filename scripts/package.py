@@ -16,6 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 BINARY = "diskreview"
 ICON_LICENSE = ROOT / "crates/diskreview-desktop/ui/icons/LICENSE-Lucide.txt"
+APP_LICENSE = ROOT / "LICENSE"
 
 
 def version():
@@ -38,6 +39,7 @@ def linux_portable(binary, path):
             (ROOT / "packaging/linux/README.txt", "README.txt", 0o644),
             (ROOT / "packaging/linux/INSTALL.md", "INSTALL.md", 0o644),
             (ROOT / "packaging/linux/DiskReview.svg", "DiskReview.svg", 0o644),
+            (APP_LICENSE, "LICENSE.txt", 0o644),
             (ICON_LICENSE, "LICENSE-Lucide.txt", 0o644),
         ]
         for source, name, mode in files:
@@ -77,6 +79,7 @@ def windows_packages(binary, directory, prefix, app_version, compiler):
     files = [
         (binary, "DiskReview.exe"),
         (ROOT / "packaging/windows/README.txt", "README.txt"),
+        (APP_LICENSE, "LICENSE.txt"),
         (ICON_LICENSE, "LICENSE-Lucide.txt"),
     ]
     with zipfile.ZipFile(portable, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
@@ -89,7 +92,8 @@ def windows_packages(binary, directory, prefix, app_version, compiler):
     option = "/" if os.name == "nt" else "-"
     subprocess.run(
         [compiler, f"{option}DAPP_SETUP={setup.resolve()}", f"{option}DAPP_FILE={binary.resolve()}",
-         f"{option}DICON_LICENSE={ICON_LICENSE}", f"{option}DAPP_VERSION={app_version}",
+         f"{option}DICON_LICENSE={ICON_LICENSE}", f"{option}DAPP_LICENSE={APP_LICENSE}",
+         f"{option}DAPP_VERSION={app_version}",
          str(ROOT / "packaging/windows/setup.nsi")],
         cwd=ROOT, check=True,
     )
@@ -124,7 +128,16 @@ def main():
     app_version, build_dir = version()
     target_arg = ["--target", args.target] if args.target else []
     if not args.no_build:
-        subprocess.run(["cargo", "build", "--release", "--locked", *target_arg], cwd=ROOT, check=True)
+        environment = os.environ.copy()
+        if system == "Windows" and (args.target or "").endswith("-msvc"):
+            flag = "-Ctarget-feature=+crt-static"
+            flags = environment.get("RUSTFLAGS", "")
+            if flag not in flags.split():
+                environment["RUSTFLAGS"] = f"{flags} {flag}".strip()
+        subprocess.run(
+            ["cargo", "build", "--release", "--locked", *target_arg],
+            cwd=ROOT, env=environment, check=True,
+        )
     if args.target:
         build_dir /= args.target
     binary = build_dir / "release" / (BINARY + (".exe" if system == "Windows" else ""))
