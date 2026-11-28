@@ -5,12 +5,12 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import os
 import platform
 import shutil
 import subprocess
 import tarfile
 import zipfile
-import os
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -98,9 +98,11 @@ def windows_packages(binary, directory, prefix, app_version, compiler):
 
 
 def write_checksum(path):
+    digest = hashlib.sha256()
     with path.open("rb") as data:
-        digest = hashlib.file_digest(data, "sha256").hexdigest()
-    path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", encoding="ascii")
+        for chunk in iter(lambda: data.read(1024 * 1024), b""):
+            digest.update(chunk)
+    path.with_name(path.name + ".sha256").write_text(f"{digest.hexdigest()}  {path.name}\n", encoding="ascii")
     print(path)
 
 
