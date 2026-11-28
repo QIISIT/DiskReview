@@ -22,7 +22,7 @@ enum Event {
     Progress(String),
     Scanned(Report, Depth),
     InventoryUpdated(Inventory),
-    MaintenanceResult(Result<String, String>, Option<String>),
+    MaintenanceResult(Result<String, maintenance::Failure>, Option<String>),
     Maintained(Option<Inventory>),
     Cleaned(Result<Batch, String>),
 }
@@ -42,6 +42,8 @@ struct Controller {
     inventory: Option<Inventory>,
     inventory_selected: Option<usize>,
     pending: Option<Action>,
+    retry_component: Option<Component>,
+    pending_personal: Option<operations::PersonalFile>,
     maintenance_notes: Vec<String>,
     page: usize,
     job: Option<Job>,
@@ -272,6 +274,33 @@ pub fn connect(window: &AppWindow) {
 
     let app = shared.clone();
     let weak = window.as_weak();
+    window.on_prepare_personal_deletion(move || {
+        weak.upgrade()
+            .is_some_and(|window| app.borrow_mut().prepare_personal_deletion(&window))
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_finish_personal_deletion(move |confirm| {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            if let Some(file) = ctrl.pending_personal.take()
+                && confirm
+                && ctrl.job.is_none()
+                && window.get_section() == 2
+                && window.get_native_profile()
+            {
+                ctrl.launch(
+                    &window,
+                    "Переносим файл в корзину…",
+                    move |stop, _| Event::Cleaned(operations::trash_personal_file(&file, stop)),
+                );
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
     window.on_cleanup_requested(move || {
         if let Some(window) = weak.upgrade() {
             app.borrow_mut().start_cleanup(&window);
@@ -439,11 +468,33 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         {
             app.borrow_mut().confirm(
                 &window,
-                Action::Component(component),
+                Action::Component {
+                    component,
+                    elevated: false,
+                },
                 format!("Удалить {}?", component.label()),
                 component.effect(),
                 "Подтвердить удаление",
             );
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_operation_retry(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            if ctrl.job.is_none()
+                && let Some(component) = ctrl.retry_component.take()
+            {
+                ctrl.start_maintenance(
+                    &window,
+                    Action::Component {
+                        component,
+                        elevated: true,
+                    },
+                );
+            }
         }
     });
 
@@ -537,6 +588,34 @@ impl Controller {
         );
     }
 
+    fn prepare_personal_deletion(&mut self, window: &AppWindow) -> bool {
+        if self.job.is_some() || window.get_section() != 2 || !window.get_native_profile() {
+            return false;
+        }
+        let Some(row) = self
+            .selected_row()
+            .filter(|row| self.can_trash_personal(row))
+        else {
+            return false;
+        };
+        match operations::prepare_personal_file(&row.path) {
+            Ok(file) => {
+                self.pending_personal = Some(file);
+                true
+            }
+            Err(error) => {
+                window.set_status(format!("Корзина недоступна для этого файла. {error}").into());
+                false
+            }
+        }
+    }
+
+    fn can_trash_personal(&self, row: &Row) -> bool {
+        self.state.is_some()
+            && row.status == Status::Protected
+            && !scan::is_excluded(&row.path, &self.exclusions)
+    }
+
     fn start_cleanup(&mut self, window: &AppWindow) {
         if self.job.is_some() || window.get_section() != 5 || !window.get_native_profile() {
             return;
@@ -570,9 +649,12 @@ impl Controller {
             window,
             "Ожидаем результат Windows…",
             move |stop, send| {
-                let refresh = matches!(&action, Action::Uninstall { .. } | Action::Component(_));
+                let refresh =
+                    matches!(&action, Action::Uninstall { .. } | Action::Component { .. });
                 let title = match &action {
-                    Action::Component(component) => Some(format!("Удаление {}", component.label())),
+                    Action::Component { component, .. } => {
+                        Some(format!("Удаление {}", component.label()))
+                    }
                     Action::Uninstall { .. } => Some("Удаление программы".into()),
                     Action::Service { .. } => Some("Изменение службы".into()),
                     _ => None,
@@ -722,15 +804,27 @@ impl Controller {
                     return;
                 }
                 Ok(Event::MaintenanceResult(result, title)) => {
-                    let message = result.unwrap_or_else(|error| {
-                        format!("Операция Windows завершилась с ошибкой. {error}")
-                    });
+                    let (message, retry) = match result {
+                        Ok(message) => (message, None),
+                        Err(failure) => (
+                            failure.message,
+                            failure
+                                .retry_as_admin
+                                .filter(|_| !job.stop.load(Ordering::Relaxed)),
+                        ),
+                    };
                     self.maintenance_notes.push(message.clone());
                     self.refresh_journal(window);
                     window.set_status(message.as_str().into());
+                    self.retry_component = retry;
                     if let Some(title) = title {
+                        let body = retry.and_then(Component::admin_effect).map_or_else(
+                            || message.clone(),
+                            |effect| format!("{message}\n\n{effect}"),
+                        );
                         window.set_operation_title(title.into());
-                        window.set_operation_message(message.into());
+                        window.set_operation_message(body.into());
+                        window.set_operation_can_retry(retry.is_some());
                         window.invoke_show_operation_result();
                     }
                 }
@@ -1154,6 +1248,7 @@ impl Controller {
             window.set_detail_id(-1);
             window.set_can_protect(false);
             window.set_can_unprotect(false);
+            window.set_can_trash_personal(false);
             return;
         };
         let excluded = scan::is_excluded(&row.path, &self.exclusions);
@@ -1180,6 +1275,7 @@ impl Controller {
         );
         window.set_can_protect(!excluded && self.state.is_some() && row.status != Status::Moved);
         window.set_can_unprotect(self.state.is_some() && self.exact_exclusion(&row.path).is_some());
+        window.set_can_trash_personal(self.can_trash_personal(row));
     }
 }
 
