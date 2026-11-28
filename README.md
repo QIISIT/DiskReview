@@ -8,11 +8,11 @@
 
 <br><br>
 
-[![Скачивания](https://img.shields.io/github/downloads/QIISIT/projector/total?label=downloads&color=2ea043)](https://github.com/QIISIT/projector/releases)
-[![Выпуск](https://img.shields.io/github/v/release/QIISIT/projector?label=release&color=e8453c)](https://github.com/QIISIT/projector/releases/latest)
+[![Скачивания](https://img.shields.io/github/downloads/QIISIT/DiskReview/total?label=downloads&color=2ea043)](https://github.com/QIISIT/DiskReview/releases)
+[![Выпуск](https://img.shields.io/github/v/release/QIISIT/DiskReview?label=release&color=e8453c)](https://github.com/QIISIT/DiskReview/releases/latest)
 [![Платформы](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0a7bbb)](#скачать)
 [![Лицензия](https://img.shields.io/badge/license-GPL--3.0-8957e5)](LICENSE)
-[![Задачи](https://img.shields.io/github/issues/QIISIT/projector?color=d4a72c)](https://github.com/QIISIT/projector/issues)
+[![Задачи](https://img.shields.io/github/issues/QIISIT/DiskReview?color=d4a72c)](https://github.com/QIISIT/DiskReview/issues)
 
 </div>
 
@@ -25,7 +25,7 @@
 
 [![Rust](https://img.shields.io/badge/made%20with-Rust-e8453c?style=for-the-badge)](docs/DEVELOPMENT.md)
 [![Slint](https://img.shields.io/badge/built%20with-Slint-41cd52?style=for-the-badge)](https://slint.dev/)
-[![Скачать](https://img.shields.io/github/v/release/QIISIT/projector?style=for-the-badge&label=download&color=3a7bd5)](https://github.com/QIISIT/projector/releases/latest)
+[![Скачать](https://img.shields.io/github/v/release/QIISIT/DiskReview?style=for-the-badge&label=download&color=3a7bd5)](https://github.com/QIISIT/DiskReview/releases/latest)
 
 ## Что умеет DiskReview
 
@@ -37,7 +37,7 @@
 
 ## Скачать
 
-**[Последняя версия DiskReview](https://github.com/QIISIT/projector/releases/latest)**
+**[Последняя версия DiskReview](https://github.com/QIISIT/DiskReview/releases/latest)**
 
 | Система | Что скачать |
 | --- | --- |
@@ -58,4 +58,4 @@ DiskReview распространяется по [GNU General Public License 3.0
 
 ---
 
-**English.** DiskReview reviews files and moves selected, recognised cache entries to the system trash on Windows and Linux. [Download DiskReview](https://github.com/QIISIT/projector/releases/latest) · [GPL 3.0](LICENSE)
+**English.** DiskReview reviews files and moves selected, recognised cache entries to the system trash on Windows and Linux. [Download DiskReview](https://github.com/QIISIT/DiskReview/releases/latest) · [GPL 3.0](LICENSE)
