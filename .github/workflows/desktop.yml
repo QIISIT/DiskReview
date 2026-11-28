@@ -1,0 +1,68 @@
+name: Desktop builds
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux
+          - os: windows-2022
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: rustup update stable --no-self-update
+      - name: Linux build and desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev libglib2.0-bin gvfs xvfb xauth
+      - name: Windows packaging dependency
+        if: runner.os == 'Windows'
+        run: choco install nsis -y --no-progress
+      - name: Run Linux checks
+        if: runner.os == 'Linux'
+        env:
+          DISKREVIEW_TEST_GVFS: '1'
+        run: dbus-run-session -- cargo test --locked --workspace
+      - name: Run Windows checks
+        if: runner.os == 'Windows'
+        run: cargo test --locked --workspace
+      - name: Build release packages
+        run: python scripts/package.py
+      - name: Verify the extracted Linux package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          tar -xzf dist/DiskReview-*-Linux-x64-portable.tar.gz -C "$RUNNER_TEMP"
+          python3 tests/review.py "$RUNNER_TEMP/DiskReview/start.sh"
+      - name: Verify the Windows portable and installer packages
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $portable = Get-ChildItem dist/DiskReview-*-Windows-x64-portable.zip | Select-Object -First 1
+          $setup = Get-ChildItem dist/DiskReview-*-Windows-x64-Setup.exe | Select-Object -First 1
+          $archive = Join-Path $env:RUNNER_TEMP "DiskReview-portable"
+          $installed = Join-Path $env:RUNNER_TEMP "DiskReview-installed"
+          Expand-Archive -LiteralPath $portable.FullName -DestinationPath $archive
+          python tests/review.py "$archive/DiskReview/DiskReview.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Portable checks failed" }
+          $installer = Start-Process $setup.FullName -ArgumentList "/S", "/D=$installed" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Setup failed" }
+          python tests/review.py "$installed/DiskReview.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Installed checks failed" }
+          $remove = Start-Process "$installed/Uninstall.exe" -ArgumentList "/S" -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path "$installed/DiskReview.exe")) { throw "Uninstall failed" }
+      - name: Save packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DiskReview-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
