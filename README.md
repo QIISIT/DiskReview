@@ -31,3 +31,5 @@ python3 scripts/package.py
 
 - [Архитектура](docs/architecture.md)
 - [Этапы и критерии приёмки](docs/roadmap.md)
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/v1.16.1/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)
