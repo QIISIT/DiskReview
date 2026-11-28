@@ -2,9 +2,18 @@ schema = 1
 
 [[cache]]
 id = "chromium-simple-entry"
-version = 1
+version = 2
 systems = ["linux", "windows"]
 source = "chromium"
 format = "chromium-simple-v5"
-min_age_days = 30
+min_age_days = 7
 reason = "Имя, заголовок и конец записи соответствуют формату Chromium Simple Cache v5."
+
+[[cache]]
+id = "firefox-cache2-entry"
+version = 1
+systems = ["linux", "windows"]
+source = "firefox"
+format = "firefox-cache2-v3"
+min_age_days = 7
+reason = "Формат Firefox cache2 v3 подтверждён, имя соответствует ключу записи."

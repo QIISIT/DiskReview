@@ -75,7 +75,7 @@ export component InventoryView inherits VerticalLayout {
                 x: 12px; y: 12px; width: parent.width - 24px;
                 color: Colors.mute; wrap: word-wrap;
                 text: root.busy ? "Читаем сведения…" :
-                    root.scanned ? "По этим условиям ничего не найдено." : "Запустите проверку, чтобы получить сведения.";
+                    root.scanned ? "По этим условиям ничего не найдено." : "Нажмите «Обновить», чтобы получить сведения.";
             }
         }
         Rectangle {

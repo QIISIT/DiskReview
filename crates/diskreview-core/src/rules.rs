@@ -28,22 +28,65 @@ pub(crate) struct Rule {
     pub reason: String,
 }
 
-pub(crate) fn current() -> Option<Rule> {
-    load_rule(include_str!("../rules/cache.toml"))
+pub(crate) fn current() -> Vec<Rule> {
+    load_rules(include_str!("../rules/cache.toml"))
 }
 
-pub(crate) fn load_rule(toml_text: &str) -> Option<Rule> {
-    let catalog: Catalog = toml::from_str(toml_text).ok()?;
-    let [rule] = <[Rule; 1]>::try_from(catalog.cache).ok()?;
-    (catalog.schema == 1
-        && rule.id == "chromium-simple-entry"
-        && rule.version == 1
-        && rule.systems.iter().any(|os| os == std::env::consts::OS)
-        && rule.source == "chromium"
-        && rule.format == "chromium-simple-v5"
-        && (1..=3650).contains(&rule.min_age_days)
-        && !rule.reason.trim().is_empty())
-    .then_some(rule)
+fn load_rules(text: &str) -> Vec<Rule> {
+    let Ok(catalog) = toml::from_str::<Catalog>(text) else {
+        return Vec::new();
+    };
+    if catalog.schema != 1 {
+        return Vec::new();
+    }
+    catalog
+        .cache
+        .into_iter()
+        .filter(|rule| {
+            matches!(
+                (
+                    rule.id.as_str(),
+                    rule.version,
+                    rule.source.as_str(),
+                    rule.format.as_str()
+                ),
+                ("chromium-simple-entry", 2, "chromium", "chromium-simple-v5")
+                    | ("firefox-cache2-entry", 1, "firefox", "firefox-cache2-v3")
+            ) && rule.systems.iter().any(|os| os == std::env::consts::OS)
+                && (1..=3650).contains(&rule.min_age_days)
+                && !rule.reason.trim().is_empty()
+        })
+        .collect()
+}
+
+impl Rule {
+    pub fn applies(&self, source: crate::platform::SourceKind) -> bool {
+        use crate::platform::SourceKind;
+        matches!(
+            (self.source.as_str(), source),
+            ("chromium", SourceKind::Chromium) | ("firefox", SourceKind::Firefox)
+        )
+    }
+
+    pub fn matches(
+        &self,
+        path: &Path,
+        file: &mut File,
+        header: &[u8],
+        size: u64,
+        cutoff: u64,
+    ) -> io::Result<bool> {
+        match self.source.as_str() {
+            "chromium" => {
+                let Ok(header) = <&[u8; 24]>::try_from(header) else {
+                    return Ok(false);
+                };
+                chromium_entry(path, file, header, size)
+            }
+            "firefox" => firefox_entry(path, file, size, cutoff),
+            _ => Ok(false),
+        }
+    }
 }
 
 pub(crate) fn personal_extension(ext: &str) -> bool {
@@ -164,6 +207,48 @@ pub(crate) fn chromium_entry(
     Ok(footer[..8] == SIMPLE_FOOTER.to_le_bytes())
 }
 
+// Firefox cache2 v3 stores a big-endian metadata offset at EOF. The
+// metadata header follows the chunk hashes, and the filename is SHA-1(key).
+fn firefox_entry(path: &Path, file: &mut File, size: u64, cutoff: u64) -> io::Result<bool> {
+    use sha1::{Digest as _, Sha1};
+
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return Ok(false);
+    };
+    if name.len() != 40
+        || !name.bytes().all(|b| b.is_ascii_hexdigit())
+        || !(41..=u64::from(u32::MAX)).contains(&size)
+    {
+        return Ok(false);
+    }
+    let mut offset = [0; 4];
+    file.seek(SeekFrom::End(-4))?;
+    file.read_exact(&mut offset)?;
+    let payload = u64::from(u32::from_be_bytes(offset));
+    let header_at = payload + 4 + payload.div_ceil(256 * 1024) * 2;
+    if header_at + 33 > size - 4 {
+        return Ok(false);
+    }
+
+    let mut header = [0; 32];
+    file.seek(SeekFrom::Start(header_at))?;
+    file.read_exact(&mut header)?;
+    let field = |offset| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap());
+    if field(0) != 3 || field(28) != 0 || u64::from(field(8).max(field(12))) > cutoff {
+        return Ok(false);
+    }
+    let key_len = u64::from(field(24));
+    if !(1..=8192).contains(&key_len) || header_at + 33 + key_len > size - 4 {
+        return Ok(false);
+    }
+    let mut key = vec![0; key_len as usize + 1];
+    file.read_exact(&mut key)?;
+    if key.pop() != Some(0) || key.contains(&0) {
+        return Ok(false);
+    }
+    Ok(name.eq_ignore_ascii_case(&format!("{:x}", Sha1::digest(&key))))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,10 +256,16 @@ mod tests {
     #[test]
     fn unknown_format_or_version_disables_rule() {
         let catalog = include_str!("../rules/cache.toml");
-        assert!(load_rule(catalog).is_some());
-        assert!(load_rule(&catalog.replace("version = 1", "version = 2")).is_none());
-        assert!(load_rule(&catalog.replace("chromium-simple-v5", "unknown")).is_none());
-        assert!(load_rule(&catalog.replace("min_age_days = 30", "min_age_days = 0")).is_none());
-        assert!(load_rule("[broken").is_none());
+        assert_eq!(load_rules(catalog).len(), 2);
+        assert_eq!(
+            load_rules(&catalog.replace("version = 2", "version = 3")).len(),
+            1
+        );
+        assert_eq!(
+            load_rules(&catalog.replace("chromium-simple-v5", "unknown")).len(),
+            1
+        );
+        assert!(load_rules(&catalog.replace("min_age_days = 7", "min_age_days = 0")).is_empty());
+        assert!(load_rules("[broken").is_empty());
     }
 }

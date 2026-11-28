@@ -45,7 +45,7 @@ pub fn clean(
 ) -> Result<Batch, String> {
     let mut state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
-    let (sources, _) = platform::sources();
+    let (sources, _) = platform::sources(true);
     Ok(execute(
         &mut state,
         items,
@@ -180,7 +180,9 @@ mod tests {
             &source,
             &parent,
             &[],
-            crate::rules::current().as_ref(),
+            crate::rules::current()
+                .iter()
+                .find(|rule| rule.applies(SourceKind::Chromium)),
             now,
         )
         .unwrap()

@@ -1,9 +1,9 @@
-use crate::{AppWindow, ChartRow, DisplayRow, ServiceRow, SystemRow};
+use crate::{AppWindow, ChartRow, DisplayRow, PlanRow, ServiceRow, SystemRow};
 use diskreview_core::{
     inventory::{self, Inventory},
     maintenance::{self, Action, Component, Mode, Service},
     operations::{self, Batch, Outcome},
-    scan::{self, Candidate, Report, Row, Status},
+    scan::{self, Candidate, Depth, Report, Row, Status},
     state::State,
 };
 use slint::{ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -20,8 +20,10 @@ const PAGE: usize = 80;
 
 enum Event {
     Progress(String),
-    Scanned(Report, Option<Inventory>),
-    Maintained(Result<String, String>, Option<Inventory>),
+    Scanned(Report, Depth),
+    InventoryUpdated(Inventory),
+    MaintenanceResult(Result<String, String>, Option<String>),
+    Maintained(Option<Inventory>),
     Cleaned(Result<Batch, String>),
 }
 
@@ -100,9 +102,18 @@ pub fn connect(window: &AppWindow) {
 
     let app = shared.clone();
     let weak = window.as_weak();
-    window.on_scan_requested(move |folder| {
+    window.on_scan_requested(move |deep| {
         if let Some(window) = weak.upgrade() {
-            app.borrow_mut().start(&window, folder.as_str());
+            let mode = if deep { Depth::Deep } else { Depth::Quick };
+            app.borrow_mut().start(&window, mode);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_inventory_requested(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().start_inventory(&window);
         }
     });
 
@@ -201,17 +212,60 @@ pub fn connect(window: &AppWindow) {
 
     let app = shared.clone();
     let weak = window.as_weak();
-    window.on_mark_selected(move || {
-        if let Some(window) = weak.upgrade() {
+    window.on_mark_requested(move |id, chosen| {
+        if let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) {
             let mut ctrl = app.borrow_mut();
-            if ctrl.job.is_some() {
-                return;
-            }
-            if let Some(id) = ctrl.selected.filter(|&id| ctrl.candidate(id).is_some()) {
-                if !ctrl.marked.remove(&id) {
+            if ctrl.job.is_none() && ctrl.candidate(id).is_some() {
+                if chosen {
                     ctrl.marked.insert(id);
+                } else {
+                    ctrl.marked.remove(&id);
                 }
                 ctrl.refresh_results(&window);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_mark_all(move |chosen| {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            if ctrl.job.is_none() {
+                if chosen {
+                    ctrl.select_all_candidates();
+                } else {
+                    ctrl.marked.clear();
+                }
+                ctrl.refresh_results(&window);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_unprotect_selected(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            let path = ctrl
+                .selected_row()
+                .and_then(|row| ctrl.exact_exclusion(&row.path))
+                .cloned();
+            if let Some(path) = path {
+                ctrl.change_exclusion(&window, &path, false);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_file_location_requested(move || {
+        if let Some(window) = weak.upgrade() {
+            let ctrl = app.borrow();
+            if let Some(row) = ctrl.selected_row()
+                && let Err(error) = inventory::open_location(&row.path)
+            {
+                window.set_status(format!("Расположение недоступно: {error}").into());
             }
         }
     });
@@ -436,29 +490,49 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
 }
 
 impl Controller {
-    fn start(&mut self, window: &AppWindow, folder: &str) {
-        if self.job.is_some() {
+    fn start(&mut self, window: &AppWindow, depth: Depth) {
+        if self.job.is_some() || !window.get_native_profile() {
             return;
         }
         self.clear_confirmation(window);
-        let folder = (!folder.is_empty()).then(|| PathBuf::from(folder));
-        let exclusions = self.exclusions.clone();
+        let exclusions = match &self.state {
+            Some(state) => match state.exclusions() {
+                Ok(exclusions) => exclusions,
+                Err(error) => {
+                    window.set_status(format!("Не удалось прочитать исключения: {error}").into());
+                    return;
+                }
+            },
+            None => Vec::new(),
+        };
+        self.exclusions = exclusions.clone();
+        self.refresh_exclusions(window);
         self.launch(
             window,
-            "Начинаем проверку…",
+            "Ищем файлы для очистки…",
             move |stop, send| {
-                let system = folder.is_none();
-                let report = scan::run(folder, &exclusions, stop, |source, entries| {
+                let report = scan::cleanup_scan(depth, &exclusions, stop, |source, entries| {
                     let _ = send.try_send(Event::Progress(format!(
                         "Проверяем {source} · записей: {entries}"
                     )));
                 });
-                let inventory = (system && !stop.load(Ordering::Relaxed)).then(|| {
-                    inventory::read(stop, |message| {
-                        let _ = send.try_send(Event::Progress(message.into()));
-                    })
-                });
-                Event::Scanned(report, inventory)
+                Event::Scanned(report, depth)
+            },
+        );
+    }
+
+    fn start_inventory(&mut self, window: &AppWindow) {
+        if self.job.is_some() || !window.get_native_profile() {
+            return;
+        }
+        self.clear_confirmation(window);
+        self.launch(
+            window,
+            "Обновляем сведения…",
+            move |stop, send| {
+                Event::InventoryUpdated(inventory::read(stop, |message| {
+                    let _ = send.try_send(Event::Progress(message.into()));
+                }))
             },
         );
     }
@@ -497,13 +571,18 @@ impl Controller {
             "Ожидаем результат Windows…",
             move |stop, send| {
                 let refresh = matches!(&action, Action::Uninstall { .. } | Action::Component(_));
-                let mut progress = |message: &str| {
-                    let _ = send.try_send(Event::Progress(message.into()));
+                let title = match &action {
+                    Action::Component(component) => Some(format!("Удаление {}", component.label())),
+                    Action::Uninstall { .. } => Some("Удаление программы".into()),
+                    Action::Service { .. } => Some("Изменение службы".into()),
+                    _ => None,
                 };
-                let result = maintenance::perform(action, stop, &mut progress);
-                let inventory = (refresh && result.is_ok() && !stop.load(Ordering::Relaxed))
-                    .then(|| inventory::read(stop, &mut progress));
-                Event::Maintained(result, inventory)
+                let result = maintenance::perform(action, stop, |message| {
+                    let _ = send.try_send(Event::Progress(message.into()));
+                });
+                let refresh = refresh && result.is_ok() && !stop.load(Ordering::Relaxed);
+                let _ = send.send(Event::MaintenanceResult(result, title));
+                Event::Maintained(refresh.then(|| inventory::read(stop, |_| {})))
             },
         );
     }
@@ -565,40 +644,59 @@ impl Controller {
                         window.set_status(message.into());
                     }
                 }
-                Ok(Event::Scanned(mut report, inventory)) => {
-                    if let Some(inventory) = inventory {
-                        self.inventory = Some(inventory);
-                        self.inventory_selected = None;
-                    }
+                Ok(Event::Scanned(mut report, depth)) => {
                     report
                         .rows
                         .sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
-                    let label = if report.stopped || job.stop.load(Ordering::Relaxed) {
-                        "Проверка остановлена · частичный отчёт"
-                    } else if report.limited
-                        || report.skipped_entries > 0
-                        || !report.notes.is_empty()
-                    {
-                        "Проверка завершена · подробности в журнале"
-                    } else {
-                        "Проверка завершена"
-                    };
-                    window.set_status(
-                        format!("{label} · источников: {}", report.sources_scanned).into(),
-                    );
-                    window.set_scanned(report.scanned_entries.to_string().into());
-                    window.set_has_report(true);
+                    let partial = report.stopped || job.stop.load(Ordering::Relaxed);
+                    let attention =
+                        report.limited || report.skipped_entries > 0 || !report.notes.is_empty();
+                    let scanned = report.scanned_entries;
+                    let sources = report.sources_scanned;
                     self.job = None;
                     self.report = Some(report);
                     self.page = 0;
                     self.selected = None;
                     self.marked.clear();
-                    self.refresh_journal(window);
-                    window.set_busy(false);
-                    if window.get_section() == 0 {
-                        window.set_section(1);
+                    let count = self.report.as_ref().map_or(0, |report| {
+                        (0..report.rows.len())
+                            .filter(|&id| self.candidate(id).is_some())
+                            .count()
+                    });
+                    let ready = !partial && depth == Depth::Quick && count > 0;
+                    if ready {
+                        self.select_all_candidates();
                     }
-                    self.refresh_inventory(window);
+                    let mode = if depth == Depth::Quick {
+                        "Быстрая очистка"
+                    } else {
+                        "Глубокая очистка"
+                    };
+                    window.set_status(
+                        format!(
+                            "{mode} · {} · источников: {sources}{}",
+                            if partial {
+                                "Проверка остановлена".into()
+                            } else if count == 0 {
+                                "Доступного кэша нет".into()
+                            } else {
+                                format!("Готово к переносу: {count}")
+                            },
+                            if attention {
+                                " · подробности в журнале"
+                            } else {
+                                ""
+                            },
+                        )
+                        .into(),
+                    );
+                    window.set_scanned(scanned.to_string().into());
+                    window.set_has_report(true);
+                    window.set_query("".into());
+                    window.set_filter(if ready { 1 } else { 0 });
+                    window.set_busy(false);
+                    window.set_section(if ready { 5 } else { 1 });
+                    self.refresh_journal(window);
                     self.refresh_results(window);
                     return;
                 }
@@ -613,20 +711,39 @@ impl Controller {
                     }
                     return;
                 }
-                Ok(Event::Maintained(result, inventory)) => {
+                Ok(Event::InventoryUpdated(inventory)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    self.inventory = Some(inventory);
+                    self.inventory_selected = None;
+                    window.set_status("Сведения обновлены.".into());
+                    self.refresh_inventory(window);
+                    self.refresh_journal(window);
+                    return;
+                }
+                Ok(Event::MaintenanceResult(result, title)) => {
+                    let message = result.unwrap_or_else(|error| {
+                        format!("Операция Windows завершилась с ошибкой. {error}")
+                    });
+                    self.maintenance_notes.push(message.clone());
+                    self.refresh_journal(window);
+                    window.set_status(message.as_str().into());
+                    if let Some(title) = title {
+                        window.set_operation_title(title.into());
+                        window.set_operation_message(message.into());
+                        window.invoke_show_operation_result();
+                    }
+                }
+                Ok(Event::Maintained(inventory)) => {
                     self.job = None;
                     window.set_busy(false);
                     if let Some(inventory) = inventory {
                         self.inventory = Some(inventory);
                         self.inventory_selected = None;
                     }
-                    let message = result
-                        .unwrap_or_else(|error| format!("Операция Windows остановлена. {error}"));
-                    self.maintenance_notes.push(message.clone());
                     self.refresh_services(window);
                     self.refresh_inventory(window);
                     self.refresh_journal(window);
-                    window.set_status(message.into());
                     return;
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -834,11 +951,24 @@ impl Controller {
     }
 
     fn candidate(&self, id: usize) -> Option<&Candidate> {
+        self.state.as_ref()?;
         let row = self.report.as_ref()?.rows.get(id)?;
-        if self.state.is_none() || self.status(row) != Status::Cache {
-            return None;
+        let candidate = row.candidate()?;
+        (self.status(row) == Status::Cache).then_some(candidate)
+    }
+
+    fn select_all_candidates(&mut self) {
+        if let Some(report) = &self.report {
+            self.marked = (0..report.rows.len())
+                .filter(|&id| self.candidate(id).is_some())
+                .collect();
         }
-        row.candidate()
+    }
+
+    fn exact_exclusion(&self, path: &Path) -> Option<&PathBuf> {
+        self.exclusions
+            .iter()
+            .find(|saved| scan::same_location(saved, path))
     }
 
     fn refresh_plan(&mut self, window: &AppWindow) {
@@ -852,20 +982,18 @@ impl Controller {
         let plan = self
             .marked
             .iter()
-            .filter_map(|&id| self.candidate(id))
-            .map(|entry| {
+            .filter_map(|&id| self.candidate(id).map(|entry| (id, entry)))
+            .map(|(id, entry)| {
                 let bytes = volumes.entry(entry.volume()).or_default();
                 *bytes = bytes.saturating_add(entry.size());
                 total = total.saturating_add(entry.size());
-                format!(
-                    "{}
-{}",
-                    size_text(entry.size()),
-                    entry.path().display()
-                )
-                .into()
+                PlanRow {
+                    id: id as i32,
+                    path: entry.path().display().to_string().into(),
+                    size: size_text(entry.size()).into(),
+                }
             })
-            .collect::<Vec<SharedString>>();
+            .collect::<Vec<_>>();
         let by_volume = volumes
             .iter()
             .map(|(volume, &size)| format!("Том {volume} · {}", size_text(size)))
@@ -906,7 +1034,7 @@ impl Controller {
                     if add {
                         "Исключение сохранено."
                     } else {
-                        "Исключение убрано. Обновите проверку."
+                        "Исключение снято. Запустите очистку снова, чтобы обновить результаты."
                     }
                     .into(),
                 );
@@ -956,8 +1084,10 @@ impl Controller {
         let mut matches = Vec::new();
         let mut cache = 0u64;
         let mut protected = 0;
+        let mut can_clean = false;
         for (id, row) in rows.iter().enumerate() {
             let kind = self.status(row);
+            can_clean |= self.state.is_some() && kind == Status::Cache && row.candidate().is_some();
             if kind == Status::Cache {
                 cache = cache.saturating_add(row.size);
             }
@@ -974,6 +1104,7 @@ impl Controller {
             window.set_cache_size(size_text(cache).into());
             window.set_protected_count(protected.to_string().into());
         }
+        window.set_can_clean(can_clean);
         let pages = matches.len().div_ceil(PAGE).max(1);
         self.page = self.page.min(pages - 1);
         let visible = matches.iter().skip(self.page * PAGE).take(PAGE);
@@ -991,6 +1122,10 @@ impl Controller {
             status: kind.label().into(),
             kind: kind_id(kind),
             marked: self.marked.contains(&id),
+            can_choose: window.get_section() == 1
+                && self.state.is_some()
+                && kind == Status::Cache
+                && row.candidate().is_some(),
         })));
         window.set_page_label(if self.report.is_some() {
             format!("{} / {pages} · строк: {}", self.page + 1, matches.len()).into()
@@ -1018,8 +1153,7 @@ impl Controller {
         let Some(row) = self.selected_row() else {
             window.set_detail_id(-1);
             window.set_can_protect(false);
-            window.set_can_mark(false);
-            window.set_detail_marked(false);
+            window.set_can_unprotect(false);
             return;
         };
         let excluded = scan::is_excluded(&row.path, &self.exclusions);
@@ -1045,11 +1179,7 @@ impl Controller {
                 .into(),
         );
         window.set_can_protect(!excluded && self.state.is_some() && row.status != Status::Moved);
-        window.set_can_mark(
-            window.get_section() == 1
-                && self.selected.is_some_and(|id| self.candidate(id).is_some()),
-        );
-        window.set_detail_marked(self.selected.is_some_and(|id| self.marked.contains(&id)));
+        window.set_can_unprotect(self.state.is_some() && self.exact_exclusion(&row.path).is_some());
     }
 }
 

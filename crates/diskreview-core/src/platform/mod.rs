@@ -18,6 +18,7 @@ pub use os::{contains, directory_identity, identity, open_file, owned, special};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Chromium,
+    Firefox,
     Temp,
     Review,
 }
@@ -28,7 +29,7 @@ pub struct Source {
     pub kind: SourceKind,
 }
 
-pub fn sources() -> (Vec<Source>, Vec<String>) {
+pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
     let Some(base) = BaseDirs::new() else {
         return (
             Vec::new(),
@@ -36,26 +37,66 @@ pub fn sources() -> (Vec<Source>, Vec<String>) {
         );
     };
     let (cache, temp, browsers) = os::cache_paths(&base);
-
     let mut notes = Vec::new();
     let mut sources = Vec::new();
     if contains(base.home_dir(), cache) && cache != base.home_dir() {
-        for (browser, label) in browsers.into_iter().zip(["Chrome", "Chromium", "Edge"]) {
-            let root = cache.join(browser);
-            match browser_profiles(&root) {
-                Ok(profiles) => sources.extend(profiles.into_iter().map(|path| Source {
-                    root: path.join("Cache").join("Cache_Data"),
-                    label,
-                    kind: SourceKind::Chromium,
-                })),
-                Err(e) => push_source_error(&mut notes, &root, e),
+        let mut chromium = browsers
+            .into_iter()
+            .zip(["Chrome", "Chromium", "Edge"])
+            .map(|(dir, label)| (cache.join(dir), label))
+            .collect::<Vec<_>>();
+        if deep {
+            chromium.extend(os::extra_chromium(&base));
+        }
+        for (root, label) in chromium {
+            let mut profiles = match profiles(&root, |name| {
+                name == "Default"
+                    || name
+                        .strip_prefix("Profile ")
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            }) {
+                Ok(profiles) => profiles,
+                Err(error) => {
+                    push_source_error(&mut notes, &root, error);
+                    continue;
+                }
+            };
+            if !deep {
+                profiles.truncate(1);
             }
+            for profile in profiles {
+                for subdir in ["Cache/Cache_Data", "Code Cache/js", "Code Cache/wasm"] {
+                    sources.push(Source {
+                        root: profile.join(subdir),
+                        label,
+                        kind: SourceKind::Chromium,
+                    });
+                }
+            }
+        }
+        for root in os::firefox_locations(&base, deep) {
+            let mut profiles = match profiles(&root, |name| !name.starts_with('.')) {
+                Ok(profiles) => profiles,
+                Err(error) => {
+                    push_source_error(&mut notes, &root, error);
+                    continue;
+                }
+            };
+            if !deep {
+                profiles.retain(|path| path.join("cache2/entries").is_dir());
+                profiles.truncate(1);
+            }
+            sources.extend(profiles.into_iter().map(|path| Source {
+                root: path.join("cache2/entries"),
+                label: "Firefox",
+                kind: SourceKind::Firefox,
+            }));
         }
     } else {
         notes
             .push("Каталог кэша находится вне домашнего профиля. Кэши браузеров пропущены.".into());
     }
-    if cfg!(target_os = "linux") || contains(base.home_dir(), &temp) {
+    if deep && (cfg!(target_os = "linux") || contains(base.home_dir(), &temp)) {
         sources.push(Source {
             root: temp,
             label: "Временные файлы",
@@ -65,7 +106,7 @@ pub fn sources() -> (Vec<Source>, Vec<String>) {
     (sources, notes)
 }
 
-fn browser_profiles(root: &Path) -> io::Result<Vec<PathBuf>> {
+fn profiles(root: &Path, matches_name: impl Fn(&str) -> bool) -> io::Result<Vec<PathBuf>> {
     checked_directory(root)?;
     let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(root)?.enumerate() {
@@ -75,13 +116,10 @@ fn browser_profiles(root: &Path) -> io::Result<Vec<PathBuf>> {
             ));
         }
         let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name == "Default"
-            || name.strip_prefix("Profile ").is_some_and(|number| {
-                !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-            })
-        {
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        if entry.file_name().to_str().is_some_and(&matches_name) {
             paths.push(entry.path());
         }
     }

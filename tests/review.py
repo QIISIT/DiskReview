@@ -68,11 +68,17 @@ def main():
             # Filesystems may advance access time when data is read.
             for name in samples:
                 os.utime(root / name, (old, old))
+            code = root.parents[2] / "Profile 1" / "Code Cache" / "js" / "0000000000000003_0"
+            code.parent.mkdir(parents=True)
+            code.write_bytes(cache_entry())
+            os.utime(code, (old, old))
             report = run(binary, [], environment)
-            cache = [row for row in report["rows"] if row["status"] == "cache"]
-            assert len(cache) == 1, report
-            assert Path(cache[0]["path"]) == root / "0000000000000001_0", report
-            assert cache[0]["rule"] == "chromium-simple-entry@1", report
+            cache = {Path(row["path"]): row["rule"] for row in report["rows"] if row["status"] == "cache"}
+            assert cache == {
+                root / "0000000000000001_0": "chromium-simple-entry@2",
+                code: "chromium-simple-entry@2",
+            }, report
+            assert code.read_bytes() == cache_entry()
             assert not (tmp / "state").exists()
 
         actual_hashes = {path.name: hashlib.sha256(path.read_bytes()).digest() for path in root.iterdir()}

@@ -1,4 +1,4 @@
-import { ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
 import { ChartRow, ConfirmAction, InventoryView, ServiceRow, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
 export { ChartRow, ServiceRow, SystemRow }
@@ -11,12 +11,21 @@ export struct DisplayRow {
     status: string,
     kind: int,
     marked: bool,
+    can_choose: bool,
+}
+
+export struct PlanRow {
+    id: int,
+    path: string,
+    size: string,
 }
 
 component ResultLine inherits Rectangle {
     in property <DisplayRow> entry;
     in property <bool> active;
+    in property <bool> enabled;
     callback picked();
+    callback choose(bool);
 
     height: 54px;
     border-radius: 5px;
@@ -29,14 +38,14 @@ component ResultLine inherits Rectangle {
     accessible-action-default => { root.picked(); }
 
     HorizontalLayout {
-        padding-left: 12px;
+        padding-left: root.entry.can_choose ? 44px : 12px;
         padding-right: 12px;
         spacing: 12px;
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
             spacing: 3px;
-            Text { text: (root.entry.marked ? "✓  " : "") + root.entry.name; font-weight: 650; color: Colors.ink; overflow: elide; }
+            Text { text: root.entry.name; font-weight: 650; color: Colors.ink; overflow: elide; }
             Text {
                 text: root.entry.source + " · " + root.entry.size;
                 font-size: 12px;
@@ -52,7 +61,21 @@ component ResultLine inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    hit := TouchArea { mouse-cursor: pointer; clicked => { focus.focus(); root.picked(); } }
+    hit := TouchArea {
+        x: root.entry.can_choose ? 41px : 0px;
+        width: parent.width - self.x;
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); root.picked(); }
+    }
+    if root.entry.can_choose : CheckBox {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 31px;
+        checked: root.entry.marked;
+        enabled: root.enabled;
+        accessible-label: "Выбрать " + root.entry.name;
+        toggled => { root.choose(self.checked); }
+    }
     focus := FocusScope {
         width: 0px;
         key-pressed(event) => {
@@ -81,6 +104,36 @@ component Metric inherits Rectangle {
         spacing: 6px;
         Text { text: root.value; font-size: 28px; font-weight: 700; color: root.emphasis; overflow: elide; }
         Text { text: root.caption; font-size: 13px; color: Colors.mute; wrap: word-wrap; }
+    }
+}
+
+component CleanupCard inherits Rectangle {
+    in property <string> heading;
+    in property <string> description;
+    in property <string> button;
+    in property <bool> primary;
+    in property <bool> enabled;
+    callback requested();
+
+    background: Colors.panel;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Colors.line;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    preferred-height: 154px;
+    max-height: 180px;
+
+    VerticalLayout {
+        padding: 17px;
+        spacing: 9px;
+        Text { text: root.heading; color: Colors.ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
+        Text { text: root.description; color: Colors.mute; wrap: word-wrap; }
+        Rectangle { min-height: 3px; vertical-stretch: 1; }
+        HorizontalLayout {
+            Action { label: root.button; primary: root.primary; enabled: root.enabled; clicked => { root.requested(); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
     }
 }
 
@@ -120,10 +173,10 @@ export component AppWindow inherits Window {
     in property <string> detail-reason;
     in property <string> detail-rule;
     in property <bool> can-protect;
-    in property <bool> can-mark;
-    in property <bool> detail-marked;
+    in property <bool> can-unprotect;
+    in property <bool> can-clean;
     in property <int> marked-count;
-    in property <[string]> plan;
+    in property <[PlanRow]> plan;
     in property <string> plan-size;
     out property <bool> native-windows: native-profile && os-name == "Windows";
     in property <[SystemRow]> inventory-rows;
@@ -140,6 +193,10 @@ export component AppWindow inherits Window {
     in property <string> confirm-title;
     in property <string> confirm-detail;
     in property <string> confirm-label;
+    in property <string> operation-title;
+    in property <string> operation-message;
+    callback show_operation_result();
+    show_operation_result => { operation_popup.show(); }
     callback inventory-filtered();
     callback inventory_selected_row(int);
     callback inventory_location();
@@ -151,10 +208,12 @@ export component AppWindow inherits Window {
     callback system_requested(int);
     callback confirm_maintenance();
     callback cancel_maintenance();
-    callback mark_selected();
+    callback mark_requested(int, bool);
+    callback mark_all(bool);
     callback cleanup_requested();
     callback trash_requested();
-    callback scan_requested(string);
+    callback scan_requested(bool);
+    callback inventory_requested();
     callback stop_requested();
     callback theme_requested(bool);
     callback filters_changed();
@@ -162,6 +221,8 @@ export component AppWindow inherits Window {
     callback page_requested(int);
     callback row_selected(int);
     callback protect_selected();
+    callback unprotect_selected();
+    callback file_location_requested();
     callback add_exclusion(string) -> bool;
     callback remove_exclusion(string);
 
@@ -170,10 +231,7 @@ export component AppWindow inherits Window {
 
     HorizontalLayout {
         Sidebar {
-            min-width: 172px;
-            preferred-width: 206px;
-            max-width: 206px;
-            horizontal-stretch: 1;
+            width: 206px;
             section: root.section;
             results-available: root.native-profile;
             section-requested(section) => { root.section_requested(section); }
@@ -210,13 +268,13 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                         overflow: elide;
                     }
-                    if root.section < 3 || root.section >= 6 || root.busy : Action {
-                        label: root.busy ? "Остановить" : root.section >= 6 ? "Обновить" : "Проверить диск";
+                    if root.section == 6 || root.section == 7 || root.busy : Action {
+                        label: root.busy ? "Остановить" : "Обновить";
                         enabled: root.native-profile;
                         primary: true;
                         clicked => {
                             if root.busy { root.stop_requested(); }
-                            else { root.scan_requested(""); }
+                            else { root.inventory_requested(); }
                         }
                     }
                 }
@@ -231,8 +289,8 @@ export component AppWindow inherits Window {
                     }
                     Text {
                         text: root.profile-index == 0 ?
-                            "Пользовательские каталоги Chrome, Chromium, Edge и Temp." :
-                            "Пользовательские каталоги Chrome, Chromium, Edge и /tmp.";
+                            "Кэш браузеров и каталог Temp." :
+                            "Кэш браузеров и каталог /tmp.";
                         color: Colors.mute; wrap: word-wrap;
                     }
                     Text {
@@ -244,44 +302,33 @@ export component AppWindow inherits Window {
                 if root.section == 0 && root.native-profile : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 18px;
-                    Text {
-                        text: "Обзор файлов в известных каталогах";
-                        font-size: 17px; font-weight: 650; color: Colors.ink;
-                    }
                     HorizontalLayout {
+                        spacing: 12px;
+                        CleanupCard {
+                            heading: "Быстрая очистка";
+                            description: "Проверяет основные профили браузеров и сразу предлагает список для корзины.";
+                            button: "Начать быструю";
+                            primary: true;
+                            enabled: !root.busy;
+                            requested => { root.scan_requested(false); }
+                        }
+                        CleanupCard {
+                            heading: "Глубокая очистка";
+                            description: "Проверяет дополнительные браузеры, все найденные профили и временные файлы.";
+                            button: "Начать глубокую";
+                            enabled: !root.busy;
+                            requested => { root.scan_requested(true); }
+                        }
+                    }
+                    if root.has-report : HorizontalLayout {
                         spacing: 10px;
                         Metric { caption: "Проверено записей"; value: root.scanned; }
                         Metric { caption: "Объём распознанного кэша"; value: root.cache-size; emphasis: Colors.accent; }
                         Metric { caption: "Защищено файлов"; value: root.protected-count; emphasis: Colors.protected; }
                     }
-                    Text {
-                        text: root.profile-index == 0 ?
-                            "Источники · пользовательские каталоги Chrome, Chromium, Edge и Temp." :
-                            "Источники · пользовательские каталоги Chrome, Chromium, Edge и /tmp.";
-                        color: Colors.mute;
-                        wrap: word-wrap;
-                    }
-                    if root.has-report : Action {
-                        label: "Открыть результаты";
-                        horizontal-stretch: 0;
-                        clicked => { root.section_requested(1); }
-                    }
-                    Text {
-                        text: "Обзор отдельной папки";
-                        font-size: 17px; font-weight: 650; color: Colors.ink;
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        folder := LineEdit { placeholder-text: "Абсолютный путь к папке"; enabled: !root.busy; }
-                        Action {
-                            label: "Открыть обзор";
-                            enabled: !root.busy && folder.text != "";
-                            clicked => { root.scan_requested(folder.text); }
-                        }
-                    }
-                    Text {
-                        text: "Проверяются файлы верхнего уровня. В режиме обзора файлы остаются на месте.";
-                        color: Colors.mute; wrap: word-wrap;
+                    if root.has-report : HorizontalLayout {
+                        Action { label: "Открыть результаты"; clicked => { root.section_requested(1); } }
+                        Rectangle { horizontal-stretch: 1; }
                     }
                     Rectangle { vertical-stretch: 1; }
                 }
@@ -289,6 +336,22 @@ export component AppWindow inherits Window {
                 if root.section == 1 || root.section == 2 : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.section == 1 : Action {
+                            label: "Быстрая очистка"; enabled: !root.busy;
+                            clicked => { root.scan_requested(false); }
+                        }
+                        if root.section == 1 : Action {
+                            label: "Глубокая очистка"; enabled: !root.busy;
+                            clicked => { root.scan_requested(true); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action {
+                            label: "Исключения";
+                            clicked => { root.section_requested(3); root.settings_requested(0); }
+                        }
+                    }
                     HorizontalLayout {
                         spacing: 8px;
                         LineEdit {
@@ -317,7 +380,9 @@ export component AppWindow inherits Window {
                                 for item in root.results : ResultLine {
                                     entry: item;
                                     active: root.detail-id == item.id;
+                                    enabled: !root.busy;
                                     picked => { root.row_selected(item.id); }
+                                    choose(value) => { root.mark_requested(item.id, value); }
                                 }
                             }
                             if root.results.length == 0 : Text {
@@ -365,15 +430,17 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                if root.can-mark : Action {
-                                    label: root.detail-marked ? "Убрать из плана" : "Добавить в план";
-                                    enabled: !root.busy;
-                                    clicked => { root.mark_selected(); }
+                                if root.detail-id >= 0 && root.detail-kind != 4 : Action {
+                                    label: "Открыть папку";
+                                    clicked => { root.file_location_requested(); }
                                 }
-                                if root.detail-id >= 0 && root.can-protect : Action {
-                                    label: "Всегда сохранять";
-                                    enabled: root.can-protect && !root.busy;
-                                    clicked => { root.protect_selected(); }
+                                if root.can-protect || root.can-unprotect : Action {
+                                    label: root.can-unprotect ? "Снять исключение" : "Добавить в исключения";
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        if root.can-unprotect { root.unprotect_selected(); }
+                                        else { root.protect_selected(); }
+                                    }
                                 }
                             }
                         }
@@ -383,10 +450,22 @@ export component AppWindow inherits Window {
                         Action { label: "Назад"; enabled: root.has-previous; clicked => { root.page_requested(-1); } }
                         Text { text: root.page-label; horizontal-stretch: 1; color: Colors.mute; vertical-alignment: center; }
                         Action { label: "Дальше"; enabled: root.has-next; clicked => { root.page_requested(1); } }
-                        if root.section == 1 && root.marked-count > 0 : Action {
-                            label: "Проверить план (" + root.marked-count + ")";
+                    }
+                    if root.section == 1 : HorizontalLayout {
+                        spacing: 8px;
+                        Action {
+                            label: "Выбрать весь кэш"; enabled: !root.busy && root.can-clean;
+                            clicked => { root.mark_all(true); }
+                        }
+                        Action {
+                            label: "Снять выбор"; enabled: !root.busy && root.marked-count > 0;
+                            clicked => { root.mark_all(false); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action {
+                            label: "В корзину (" + root.marked-count + ")…";
                             primary: true;
-                            enabled: !root.busy;
+                            enabled: !root.busy && root.marked-count > 0;
                             clicked => { root.section_requested(5); }
                         }
                     }
@@ -402,12 +481,26 @@ export component AppWindow inherits Window {
                     }
                     ListView {
                         vertical-stretch: 1;
-                        for path in root.plan : Rectangle {
-                            height: item.preferred-height + 18px;
+                        for item in root.plan : Rectangle {
                             background: Colors.panel;
-                            item := Text {
-                                x: 10px; y: 9px; width: parent.width - 20px;
-                                text: path; color: Colors.ink; wrap: char-wrap;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 10px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 4px;
+                                    Text { text: item.path; color: Colors.ink; wrap: char-wrap; }
+                                    Text { text: item.size; color: Colors.mute; font-size: 12px; }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Action {
+                                        label: "Убрать";
+                                        enabled: !root.busy;
+                                        clicked => { root.mark_requested(item.id, false); }
+                                    }
+                                }
                             }
                         }
                     }
@@ -460,14 +553,16 @@ export component AppWindow inherits Window {
                     ListView {
                         vertical-stretch: 1;
                         for path in root.exclusions : Rectangle {
-                            height: 47px;
                             background: Colors.panel;
                             HorizontalLayout {
-                                padding: 4px;
+                                padding: 6px;
                                 padding-left: 10px;
                                 spacing: 8px;
-                                Text { text: path; horizontal-stretch: 1; color: Colors.ink; vertical-alignment: center; overflow: elide; }
-                                Action { label: "Убрать"; enabled: !root.busy; clicked => { root.remove_exclusion(path); } }
+                                Text { text: path; horizontal-stretch: 1; color: Colors.ink; vertical-alignment: center; wrap: char-wrap; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Action { label: "Снять исключение"; enabled: !root.busy; clicked => { root.remove_exclusion(path); } }
+                                }
                             }
                         }
                     }
@@ -544,6 +639,29 @@ export component AppWindow inherits Window {
                     color: Colors.mute;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+            }
+        }
+    }
+
+    operation_popup := PopupWindow {
+        width: 410px;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        close-policy: no-auto-close;
+        Rectangle {
+            background: Colors.panel;
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: Colors.line;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                Text { text: root.operation-title; color: Colors.ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
+                Text { text: root.operation-message; color: Colors.ink; wrap: word-wrap; }
+                HorizontalLayout {
+                    Rectangle { horizontal-stretch: 1; }
+                    Action { label: "Понятно"; primary: true; clicked => { operation_popup.close(); } }
                 }
             }
         }
