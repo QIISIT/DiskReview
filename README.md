@@ -1,35 +1,61 @@
-# DiskReview · Обзор диска
+<div align="center">
 
-Настольное приложение для Windows и Linux. DiskReview показывает, где занято место в проверенных каталогах, объясняет классификацию файлов и даёт сверить выбранные пути до переноса в системную корзину.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/logo-light.png">
+  <img alt="DiskReview · Обзор диска" src="docs/images/logo-light.png" width="400">
+</picture>
 
-## Готовые сборки
+<br><br>
 
-Скачайте соответствующий файл со [страницы выпусков](https://github.com/QIISIT/projector/releases). Для Windows 10/11 x64 доступны установщик `Setup.exe` и portable ZIP с `DiskReview.exe`. Для Linux x64 распакуйте архив и запустите `install.sh` для автоматической установки в меню или `start.sh` для переносимого запуска. [Команды для Ubuntu, Debian и Arch](packaging/linux/INSTALL.md). Переносимая сборка использует системные glibc, Fontconfig и библиотеки X11 или Wayland. Для корзины Linux нужен `gio`, а для открытия и восстановления нужен рабочий стол с поддержкой `trash:///`.
+[![Скачивания](https://img.shields.io/github/downloads/QIISIT/projector/total?label=downloads&color=2ea043)](https://github.com/QIISIT/projector/releases)
+[![Выпуск](https://img.shields.io/github/v/release/QIISIT/projector?label=release&color=e8453c)](https://github.com/QIISIT/projector/releases/latest)
+[![Платформы](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0a7bbb)](#скачать)
+[![Лицензия](https://img.shields.io/badge/license-GPL--3.0-8957e5)](LICENSE)
+[![Задачи](https://img.shields.io/github/issues/QIISIT/projector?color=d4a72c)](https://github.com/QIISIT/projector/issues)
 
-## Возможности
+</div>
 
-- **Проверка файлов.** Известные пользовательские каталоги Chrome, Chromium, Edge и отдельные старые временные файлы. В план допускаются только записи поддерживаемого Chromium Simple Cache v5 старше 30 дней, прошедшие проверку формата. Содержимое личных файлов и неизвестные форматы остаются вне плана. Обзор произвольной папки охватывает верхний уровень и не формирует кандидатов.
-- **План и корзина.** Отметьте файлы и откройте план перед подтверждением. DiskReview перепроверяет путь, исключения, том, файл и правило. Результат хранится в журнале. После прерывания спорные записи отмечаются для проверки. Восстановление выполняется из системной корзины. Свободное место обычно увеличивается после её очистки.
-- **Приложения и копии.** Доступная история Desktop XBEL или UserAssist отделена от неизвестной активности. Снимки Timeshift, Snapper, образы Windows, история файлов и точки восстановления отображаются при наличии доступа. Обслуживание копий выполняют штатные средства.
-- **Windows.** Доступны подтверждённые операции с распознанными MSI, OneDrive, Cortana, Solitaire и режимами запуска служб «Печать» и «Факс». Исходный режим сохраняется до изменения. Для системных временных файлов используются средства Windows.
+## Что такое DiskReview?
 
-Тема, исключения и журнал хранятся в `DiskReview/review.sqlite3` в каталоге состояния XDG на Linux и локальных данных приложения на Windows. Обновление программы сохраняет прежний профиль.
+**DiskReview** показывает, какие файлы занимают место в проверяемых каталогах Windows и Linux. Можно изучить причины классификации, выбрать нужные пути и сверить полный план перед отправкой в системную корзину.
 
-## Сборка и проверка
+![Главное окно DiskReview](docs/images/screenshot.png)
+<p align="center"><i>DiskReview 0.1.0 · пример проверки</i></p>
 
-Нужен Rust 1.88 или новее. На Linux также нужны компилятор C, pkg-config и заголовки Fontconfig. На Debian и Ubuntu можно установить `build-essential pkg-config libfontconfig-dev`. На Windows используйте Rust с Visual C++ Build Tools и Windows SDK.
+[![Rust](https://img.shields.io/badge/made%20with-Rust-e8453c?style=for-the-badge)](docs/DEVELOPMENT.md)
+[![Slint](https://img.shields.io/badge/built%20with-Slint-41cd52?style=for-the-badge)](https://slint.dev/)
+[![Скачать](https://img.shields.io/github/v/release/QIISIT/projector?style=for-the-badge&label=download&color=3a7bd5)](https://github.com/QIISIT/projector/releases/latest)
 
-~~~sh
-cargo run --locked
-cargo test --locked --workspace
-cargo build --locked
-python3 tests/review.py target/debug/diskreview
-python3 scripts/package.py
-~~~
+## Что умеет DiskReview
 
-На Windows используйте `py -3 tests/review.py target/debug/diskreview.exe` и `py -3 scripts/package.py`. Упаковщик собирает приложение для текущей платформы, проверяет состав и создаёт дистрибутивы и SHA-256 в папке `dist`. Для создания установщика Windows нужен NSIS. Упаковщик ищет `makensis` в PATH и стандартном каталоге NSIS на Windows. Путь можно указать параметром `--makensis`. Параметр `--target` позволяет использовать настроенную кросс-сборку. Отчёт JSON доступен через `diskreview --scan-json [--folder ПУТЬ]`.
+- **Объясняет результат.** Для каждого файла видны источник, размер и причина, по которой он распознан как кэш, защищён или пропущен.
+- **Помогает проверить выбор.** Перед переносом в корзину видны пути и объём по томам. Исключения защищают выбранные файлы и папки.
+- **Сохраняет журнал.** В нём остаются результаты операций и записи, которые нужно проверить после прерывания.
+- **Показывает приложения и копии.** Доступная история активности отделена от отсутствия данных. Резервные копии можно открыть для просмотра.
+- **Даёт доступ к обслуживанию Windows.** Для распознанных MSI и выбранных системных компонентов предусмотрено подтверждение. Исходный режим служб «Печать» и «Факс» сохраняется перед изменением.
 
-- [Архитектура](docs/architecture.md)
-- [Этапы и критерии приёмки](docs/roadmap.md)
+## Скачать
+
+**[Последняя версия DiskReview](https://github.com/QIISIT/projector/releases/latest)**
+
+| Система | Что скачать |
+| --- | --- |
+| Windows 10/11 x64 | **Setup.exe** устанавливает программу. **Portable ZIP** содержит самостоятельный DiskReview.exe. |
+| Linux x64 | **Portable tar.gz** запускается через `start.sh`. Скрипт `install.sh` устанавливает недостающие пакеты и добавляет приложение в меню. [Ubuntu, Debian и Arch](packaging/linux/INSTALL.md) |
+
+Файлы SHA-256 находятся рядом со сборками. Тема, исключения и журнал сохраняются в локальном профиле. При обновлении программа использует прежние настройки.
+
+## Для разработчиков
+
+[Сборка и проверки](docs/DEVELOPMENT.md) · [Архитектура](docs/architecture.md) · [Этапы разработки](docs/roadmap.md)
+
+## Лицензия
+
+DiskReview распространяется по [GNU General Public License 3.0](LICENSE). Пиктограммы Lucide включены с их собственными уведомлениями. [Лицензия Lucide](crates/diskreview-desktop/ui/icons/LICENSE-Lucide.txt)
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/v1.16.1/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev/)
+
+---
+
+**English.** DiskReview reviews files and moves selected, recognised cache entries to the system trash on Windows and Linux. [Download DiskReview](https://github.com/QIISIT/projector/releases/latest) · [GPL 3.0](LICENSE)
