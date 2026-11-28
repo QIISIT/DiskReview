@@ -28,6 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         }
         [flag] if flag == "--licenses" => {
+            println!("{}", include_str!("../../../LICENSE"));
             print!("{}", include_str!("../ui/icons/LICENSE-Lucide.txt"));
         }
         [flag] if flag == "--scan-json" => scan_json(None)?,
