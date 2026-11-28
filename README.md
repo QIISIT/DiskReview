@@ -4,7 +4,7 @@
 
 ## Готовые сборки
 
-Скачайте соответствующий файл со [страницы выпусков](https://github.com/QIISIT/projector/releases). Для Windows 10/11 x64 запустите exe. Для Linux x64 распакуйте portable-архив и запустите `start.sh` из графического сеанса. Переносимая сборка использует системные glibc, Fontconfig и библиотеки X11 или Wayland. Для корзины Linux нужен `gio`, а для открытия и восстановления нужен рабочий стол с поддержкой `trash:///`.
+Скачайте соответствующий файл со [страницы выпусков](https://github.com/QIISIT/projector/releases). Для Windows 10/11 x64 доступны установщик `Setup.exe` и portable ZIP с `DiskReview.exe`. Для Linux x64 распакуйте архив и запустите `install.sh` для автоматической установки в меню или `start.sh` для переносимого запуска. [Команды для Ubuntu, Debian и Arch](packaging/linux/INSTALL.md). Переносимая сборка использует системные glibc, Fontconfig и библиотеки X11 или Wayland. Для корзины Linux нужен `gio`, а для открытия и восстановления нужен рабочий стол с поддержкой `trash:///`.
 
 ## Возможности
 
@@ -27,7 +27,7 @@ python3 tests/review.py target/debug/diskreview
 python3 scripts/package.py
 ~~~
 
-На Windows используйте `py -3 tests/review.py target/debug/diskreview.exe` и `py -3 scripts/package.py`. Упаковщик собирает приложение для текущей платформы, проверяет состав и создаёт дистрибутив и SHA-256 в папке `dist`. Параметр `--target` позволяет использовать настроенную кросс-сборку. Отчёт JSON доступен через `diskreview --scan-json [--folder ПУТЬ]`.
+На Windows используйте `py -3 tests/review.py target/debug/diskreview.exe` и `py -3 scripts/package.py`. Упаковщик собирает приложение для текущей платформы, проверяет состав и создаёт дистрибутивы и SHA-256 в папке `dist`. Для создания установщика Windows нужен NSIS. Упаковщик ищет `makensis` в PATH и стандартном каталоге NSIS на Windows. Путь можно указать параметром `--makensis`. Параметр `--target` позволяет использовать настроенную кросс-сборку. Отчёт JSON доступен через `diskreview --scan-json [--folder ПУТЬ]`.
 
 - [Архитектура](docs/architecture.md)
 - [Этапы и критерии приёмки](docs/roadmap.md)
