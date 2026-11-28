@@ -412,6 +412,49 @@ pub(crate) fn inspect(
     Ok(Some(decision))
 }
 
+pub(crate) fn personal_snapshot(path: &Path) -> io::Result<Candidate> {
+    if !platform::valid_path(path) || path.to_str().is_none() {
+        return Err(io::Error::other("Путь к файлу недоступен."));
+    }
+    let root = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Папка файла недоступна."))?;
+    platform::checked_directory(root)?;
+    let parent = platform::directory_identity(root)?;
+    let meta = fs::symlink_metadata(path)?;
+    let valid =
+        |meta: &Metadata| meta.is_file() && !platform::special(meta) && platform::owned(meta);
+    if !valid(&meta) {
+        return Err(io::Error::other("Для этого типа файла корзина недоступна."));
+    }
+    let file = platform::open_file(path)?;
+    let opened = file.metadata()?;
+    let identity = platform::identity(&file, &opened)?;
+    if !valid(&opened)
+        || identity.volume != parent.volume
+        || identity.links != 1
+        || meta.len() != opened.len()
+        || meta.modified()? != opened.modified()?
+    {
+        return Err(io::Error::other(
+            "Файл изменился или корзина для него недоступна.",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    if platform::identity(&file, &meta)? != identity {
+        return Err(io::Error::other("Файл был заменён."));
+    }
+    Ok(Candidate {
+        path: path.into(),
+        root: root.into(),
+        identity,
+        parent,
+        size: opened.len(),
+        modified: opened.modified()?,
+        rule: "manual-personal@1".into(),
+    })
+}
+
 pub(crate) fn same_parent(candidate: &Candidate) -> bool {
     platform::checked_directory(&candidate.root).is_ok()
         && platform::directory_identity(&candidate.root)

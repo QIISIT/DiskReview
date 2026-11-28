@@ -1,4 +1,4 @@
-use super::{Action, Component, Mode, Service, ServiceInfo};
+use super::{Action, Failure, Mode, Service, ServiceInfo};
 use crate::state::State;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
@@ -16,6 +16,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use winreg::{RegKey, enums::*};
 
+mod components;
 mod msi;
 pub(super) use msi::uninstall;
 pub(crate) use msi::valid_product;
@@ -191,30 +192,48 @@ impl Drop for ServiceLock {
 }
 
 fn set_mode(service: Service, mode: Mode) -> Result<(), String> {
-    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-    use windows::core::{PCWSTR, w};
     let command = system_dir()
         .map_err(|error| error.to_string())?
         .join("sc.exe");
+    let args = format!("config {} start= {}", service.key(), mode.arg());
+    let code = run_elevated(&command, OsStr::new(&args))?;
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("Windows отклонила изменение службы (код {code})."))
+    }
+}
+
+fn run_elevated(command: &Path, args: &OsStr) -> Result<u32, String> {
+    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows::core::{PCWSTR, w};
+
     let file = wide(command.as_os_str());
-    let args = wide(OsStr::new(&format!(
-        "config {} start= {}",
-        service.key(),
-        mode.arg()
-    )));
+    let args = wide(args);
+    let directory = command
+        .parent()
+        .ok_or("Папка системного инструмента недоступна.")?;
+    let directory = wide(directory.as_os_str());
     let mut execute = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS,
         lpVerb: w!("runas"),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(args.as_ptr()),
+        lpDirectory: PCWSTR(directory.as_ptr()),
         nShow: 0,
         ..Default::default()
     };
-    unsafe { ShellExecuteExW(&mut execute) }.map_err(|error| error.to_string())?;
+    unsafe { ShellExecuteExW(&mut execute) }.map_err(|error| {
+        if error.code().0 as u32 == 0x800704c7 {
+            "Запрос прав администратора отменён.".into()
+        } else {
+            error.to_string()
+        }
+    })?;
     let handle = execute.hProcess.0;
     if handle.is_null() {
-        return Err("Windows не вернула результат изменения службы.".into());
+        return Err("Windows не вернула результат запуска.".into());
     }
     let code = unsafe {
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE};
@@ -224,114 +243,7 @@ fn set_mode(service: Service, mode: Mode) -> Result<(), String> {
         CloseHandle(handle);
         if ok { code } else { u32::MAX }
     };
-    if code == 0 {
-        Ok(())
-    } else {
-        Err(format!("Windows отклонила изменение службы (код {code})."))
-    }
-}
-
-fn remove_component(component: Component) -> Result<String, String> {
-    if let Component::OneDrive = component {
-        let winget = directories::BaseDirs::new()
-            .ok_or("Профиль Windows недоступен.")?
-            .data_local_dir()
-            .join("Microsoft/WindowsApps/winget.exe");
-        if !winget.exists() {
-            return Err("WinGet недоступен. Откройте установленные приложения Windows.".into());
-        }
-        let package = [
-            "--id",
-            "Microsoft.OneDrive",
-            "--exact",
-            "--source",
-            "winget",
-        ];
-        let status = Command::new(&winget)
-            .arg("uninstall")
-            .args(package)
-            .arg("--interactive")
-            .status()
-            .map_err(|error| format!("Не удалось запустить удаление OneDrive. {error}"))?;
-        let code = status.code().unwrap_or(-1) as u32;
-        let check = if code == 0 {
-            Some(
-                Command::new(winget)
-                    .arg("list")
-                    .args(package)
-                    .arg("--disable-interactivity")
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output()
-                    .map_err(|error| {
-                        format!("Деинсталлятор завершился. Проверка OneDrive недоступна. {error}")
-                    })?
-                    .status
-                    .code()
-                    .unwrap_or(-1) as u32,
-            )
-        } else {
-            None
-        };
-        return onedrive_result(code, check);
-    }
-    let id = match component {
-        Component::Cortana => "Microsoft.549981C3F5F10",
-        Component::Solitaire => "Microsoft.MicrosoftSolitaireCollection",
-        Component::OneDrive => unreachable!(),
-    };
-    let script = format!(
-        r#"
-        $ErrorActionPreference='Stop'
-        $p=@(Get-AppxPackage -Name '{id}' | Where-Object PackageFamilyName -eq '{id}_8wekyb3d8bbwe')
-        if(!$p.Count){{ 'absent'; exit 0 }}
-        if($p.Count -ne 1 -or $p[0].NonRemovable){{ 'protected'; exit 0 }}
-        Remove-AppxPackage -Package $p[0].PackageFullName -ErrorAction Stop
-        if(Get-AppxPackage -Name '{id}' | Where-Object PackageFamilyName -eq '{id}_8wekyb3d8bbwe'){{ 'unknown'; exit 0 }}
-        'removed'
-    "#
-    );
-    let result = powershell(&script, None, None).map_err(|error| error.to_string())?;
-    appx_result(component, result.lines().last().unwrap_or_default())
-}
-
-const WINGET_NO_APPLICATIONS_FOUND: u32 = 0x8A150014;
-
-fn onedrive_result(code: u32, check: Option<u32>) -> Result<String, String> {
-    match (code, check) {
-        (0, Some(WINGET_NO_APPLICATIONS_FOUND)) => Ok("OneDrive удалён.".into()),
-        (0, Some(0)) => Err(
-            "Деинсталлятор завершился. OneDrive по-прежнему в списке установленных приложений."
-                .into(),
-        ),
-        (0, Some(code)) => Err(format!(
-            "Деинсталлятор завершился. Проверка OneDrive вернула код 0x{code:08X}."
-        )),
-        (0, None) => {
-            Err("Деинсталлятор завершился. Подтверждение удаления OneDrive недоступно.".into())
-        }
-        (WINGET_NO_APPLICATIONS_FOUND, _) => {
-            Ok("WinGet не обнаружил установленный OneDrive.".into())
-        }
-        (0x800704C7 | 0x8A15010C, _) => Err("Удаление OneDrive отменено.".into()),
-        (code, _) => Err(format!(
-            "Деинсталлятор OneDrive завершился с кодом 0x{code:08X}."
-        )),
-    }
-}
-
-fn appx_result(component: Component, status: &str) -> Result<String, String> {
-    match status {
-        "removed" => Ok(format!(
-            "Приложение {} удалено из текущего профиля.",
-            component.label()
-        )),
-        "absent" => Ok(format!(
-            "Приложение {} уже отсутствует в текущем профиле.",
-            component.label()
-        )),
-        "protected" => Err("Пакет защищён Windows или запись неоднозначна.".into()),
-        _ => Err("Windows не подтвердила удаление. Проверьте список приложений.".into()),
-    }
+    Ok(code)
 }
 
 fn system_command(exe: &Path, arg: Option<&str>) -> Result<String, String> {
@@ -346,11 +258,11 @@ pub fn perform(
     action: Action,
     stop: &AtomicBool,
     progress: impl FnMut(&str),
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     if stop.load(Ordering::Relaxed) {
         return Ok("Операция отменена до запуска.".into());
     }
-    match action {
+    let result = match action {
         Action::Service { service, restore } => {
             let _lock = ServiceLock::acquire()?;
             let state = State::open().map_err(|error| error.to_string())?;
@@ -367,7 +279,12 @@ pub fn perform(
                 mode.label()
             ))
         }
-        Action::Component(component) => remove_component(component),
+        Action::Component {
+            component,
+            elevated,
+        } => {
+            return components::remove(component, elevated);
+        }
         Action::Uninstall { product, retry } => uninstall(&product, retry, stop, progress),
         Action::InstalledApps => system_settings("ms-settings:appsfeatures"),
         Action::SystemProtection => {
@@ -375,47 +292,6 @@ pub fn perform(
         }
         Action::Storage => system_settings("ms-settings:storagesense"),
         Action::DiskCleanup => system_command(Path::new("cleanmgr.exe"), None),
-    }
-}
-
-#[cfg(test)]
-mod component_tests {
-    use super::*;
-
-    #[test]
-    fn onedrive_reports_absence_after_uninstall_and_errors_for_unconfirmed_results() {
-        assert_eq!(
-            onedrive_result(0, Some(WINGET_NO_APPLICATIONS_FOUND)).unwrap(),
-            "OneDrive удалён."
-        );
-        assert!(onedrive_result(0, Some(0)).is_err());
-        assert!(onedrive_result(0, Some(1)).is_err());
-        assert!(onedrive_result(0, None).is_err());
-        assert!(
-            onedrive_result(0x800704C7, None)
-                .unwrap_err()
-                .contains("отменено")
-        );
-        assert!(
-            onedrive_result(WINGET_NO_APPLICATIONS_FOUND, None)
-                .unwrap()
-                .contains("не обнаружил")
-        );
-    }
-
-    #[test]
-    fn cortana_reports_removed_absent_and_protected() {
-        assert!(
-            appx_result(Component::Cortana, "removed")
-                .unwrap()
-                .contains("удалено")
-        );
-        assert!(
-            appx_result(Component::Cortana, "absent")
-                .unwrap()
-                .contains("отсутствует")
-        );
-        assert!(appx_result(Component::Cortana, "protected").is_err());
-        assert!(appx_result(Component::Cortana, "unknown").is_err());
-    }
+    };
+    result.map_err(Failure::from)
 }

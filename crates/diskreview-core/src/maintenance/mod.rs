@@ -82,7 +82,7 @@ pub struct ServiceInfo {
     pub saved: Option<Mode>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Component {
     OneDrive,
     Cortana,
@@ -116,13 +116,51 @@ impl Component {
 }
 
 pub enum Action {
-    Service { service: Service, restore: bool },
-    Component(Component),
-    Uninstall { product: MsiProduct, retry: bool },
+    Service {
+        service: Service,
+        restore: bool,
+    },
+    Component {
+        component: Component,
+        elevated: bool,
+    },
+    Uninstall {
+        product: MsiProduct,
+        retry: bool,
+    },
     InstalledApps,
     SystemProtection,
     Storage,
     DiskCleanup,
+}
+
+#[derive(Debug)]
+pub struct Failure {
+    pub message: String,
+    pub retry_as_admin: Option<Component>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retry_as_admin: None,
+        }
+    }
+}
+
+impl Component {
+    pub fn admin_effect(self) -> Option<&'static str> {
+        match self {
+            Self::OneDrive => Some(
+                "Если OneDrive установлен на весь компьютер, удаление затронет всех пользователей. Папка OneDrive и её файлы сохранятся.",
+            ),
+            Self::Cortana => {
+                Some("PowerShell повторит удаление Cortana для исходной учётной записи Windows.")
+            }
+            Self::Solitaire => None,
+        }
+    }
 }
 
 pub fn services() -> Result<Vec<ServiceInfo>, String> {
@@ -138,7 +176,7 @@ pub fn perform(
     action: Action,
     stop: &AtomicBool,
     progress: impl FnMut(&str),
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     #[cfg(target_os = "windows")]
     {
         return windows::perform(action, stop, progress);
@@ -146,7 +184,7 @@ pub fn perform(
     #[cfg(target_os = "linux")]
     {
         let _ = (action, stop, progress);
-        Err("Это действие доступно в Windows.".into())
+        Err(Failure::from("Это действие доступно в Windows.".to_owned()))
     }
 }
 

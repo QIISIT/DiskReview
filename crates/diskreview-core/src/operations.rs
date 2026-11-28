@@ -56,6 +56,53 @@ pub fn clean(
     ))
 }
 
+pub struct PersonalFile(Candidate);
+
+/// Capture the identity of the single file before asking for confirmation.
+pub fn prepare_personal_file(path: &Path) -> io::Result<PersonalFile> {
+    scan::personal_snapshot(path).map(PersonalFile)
+}
+
+pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Batch, String> {
+    let mut state = State::open().map_err(|error| error.to_string())?;
+    let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(Batch {
+            stopped: true,
+            ..Batch::default()
+        });
+    }
+    let candidate = &file.0;
+    let item = process(
+        &mut state,
+        candidate,
+        |exclusions| recheck_personal(candidate, &exclusions),
+        &mut crate::recycle::put,
+    );
+    let moved_bytes = if item.outcome == Outcome::Moved {
+        candidate.size()
+    } else {
+        0
+    };
+    Ok(Batch {
+        items: vec![item],
+        moved_bytes,
+        stopped: false,
+    })
+}
+
+fn recheck_personal(candidate: &Candidate, exclusions: &[PathBuf]) -> io::Result<()> {
+    if scan::is_excluded(candidate.path(), exclusions) {
+        return Err(io::Error::other(
+            "Путь защищён пользовательским исключением.",
+        ));
+    }
+    if scan::personal_snapshot(candidate.path())? != *candidate {
+        return Err(io::Error::other("Файл изменился после подтверждения."));
+    }
+    Ok(())
+}
+
 pub fn open_trash() -> io::Result<()> {
     crate::recycle::open()
 }
@@ -75,7 +122,15 @@ fn execute(
             break;
         }
         progress(index + 1, items.len());
-        let item = process(state, candidate, sources, &mut move_to_trash);
+        let item = process(
+            state,
+            candidate,
+            |mut exclusions| {
+                exclusions.extend(platform::personal_directories());
+                scan::recheck(candidate, sources, &exclusions)
+            },
+            &mut move_to_trash,
+        );
         if item.outcome == Outcome::Moved {
             batch.moved_bytes = batch.moved_bytes.saturating_add(candidate.size);
         }
@@ -87,7 +142,7 @@ fn execute(
 fn process(
     state: &mut State,
     candidate: &Candidate,
-    sources: &[Source],
+    recheck: impl FnOnce(Vec<PathBuf>) -> io::Result<()>,
     move_to_trash: &mut impl FnMut(&Path) -> io::Result<()>,
 ) -> ItemResult {
     let result = |outcome, message| ItemResult {
@@ -95,12 +150,11 @@ fn process(
         outcome,
         message,
     };
-    let (id, mut exclusions) = match state.cleanup_intent(candidate) {
+    let (id, exclusions) = match state.cleanup_intent(candidate) {
         Ok(value) => value,
         Err(error) => return result(Outcome::Skipped, error.to_string()),
     };
-    exclusions.extend(platform::personal_directories());
-    let (outcome, message) = match scan::recheck(candidate, sources, &exclusions) {
+    let (outcome, message) = match recheck(exclusions) {
         Err(error) => (Outcome::Skipped, error.to_string()),
         Ok(()) => {
             let moved = move_to_trash(&candidate.path);
@@ -147,6 +201,43 @@ mod tests {
     use crate::platform::SourceKind;
     use std::fs::{File, FileTimes};
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn personal_confirmation_applies_to_one_unchanged_file_outside_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Личный файл.txt");
+        fs::write(&path, b"original").unwrap();
+        let file = prepare_personal_file(&path).unwrap();
+        let mut state = State::open_at(&dir.path().join("state/review.sqlite3")).unwrap();
+
+        state.add_exclusion(&path).unwrap();
+        let removed = process(
+            &mut state,
+            &file.0,
+            |exclusions| recheck_personal(&file.0, &exclusions),
+            &mut |_| panic!("excluded file cannot reach the trash"),
+        );
+        assert_eq!(removed.outcome, Outcome::Skipped);
+        state.remove_exclusion(path.to_str().unwrap()).unwrap();
+
+        fs::write(&path, b"modified after confirmation").unwrap();
+        let removed = process(
+            &mut state,
+            &file.0,
+            |exclusions| recheck_personal(&file.0, &exclusions),
+            &mut |_| panic!("changed file cannot reach the trash"),
+        );
+        assert_eq!(removed.outcome, Outcome::Skipped);
+        let updated = prepare_personal_file(&path).unwrap();
+        let removed = process(
+            &mut state,
+            &updated.0,
+            |exclusions| recheck_personal(&updated.0, &exclusions),
+            &mut |path| fs::remove_file(path),
+        );
+        assert_eq!(removed.outcome, Outcome::Moved);
+        assert!(!path.exists());
+    }
 
     fn fixture() -> (tempfile::TempDir, State, Source, Candidate) {
         let dir = tempfile::tempdir().unwrap();
