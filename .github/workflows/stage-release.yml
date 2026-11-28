@@ -58,5 +58,5 @@ jobs:
             files+=("$package" "$package.sha256")
           done
           tar -xOf "$linux" DiskReview/LICENSE.txt | cmp - ../LICENSE
-          unzip -p "$portable" DiskReview/LICENSE.txt | cmp - ../LICENSE
+          unzip -p "$portable" DiskReview/LICENSE.txt | tr -d '\r' | cmp - ../LICENSE
           gh release upload "$DISKREVIEW_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
