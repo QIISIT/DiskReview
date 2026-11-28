@@ -1,0 +1,62 @@
+name: Stage release assets
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Desktop builds run ID
+        type: string
+        required: true
+      release_tag:
+        description: Draft release tag, for example v0.1.0
+        type: string
+        required: true
+permissions:
+  actions: read
+  contents: write
+jobs:
+  stage:
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DISKREVIEW_BUILD_RUN: ${{ inputs.build_run }}
+      DISKREVIEW_RELEASE_TAG: ${{ inputs.release_tag }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Check release and build provenance
+        shell: bash
+        run: |
+          [[ "$DISKREVIEW_BUILD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$DISKREVIEW_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          build=$(gh run view "$DISKREVIEW_BUILD_RUN" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha,workflowName)
+          jq -e '.conclusion == "success" and .workflowName == "Desktop builds"' <<< "$build"
+          release=$(gh release view "$DISKREVIEW_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish)
+          jq -e '.isDraft == true' <<< "$release"
+          build_commit=$(jq -r .headSha <<< "$build")
+          target=$(jq -r .targetCommitish <<< "$release")
+          git merge-base --is-ancestor "$build_commit" "$target"
+          git diff --quiet "$build_commit" "$target" -- Cargo.toml Cargo.lock crates packaging scripts LICENSE
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          pattern: DiskReview-*
+          merge-multiple: true
+          path: dist
+      - name: Verify and attach the packages
+        shell: bash
+        run: |
+          cd dist
+          version=${DISKREVIEW_RELEASE_TAG#v}
+          linux="DiskReview-$version-Linux-x64-portable.tar.gz"
+          portable="DiskReview-$version-Windows-x64-portable.zip"
+          setup="DiskReview-$version-Windows-x64-Setup.exe"
+          files=()
+          for package in "$linux" "$portable" "$setup"; do
+            tr -d '\r' < "$package.sha256" | sha256sum -c -
+            files+=("$package" "$package.sha256")
+          done
+          tar -xOf "$linux" DiskReview/LICENSE.txt | cmp - ../LICENSE
+          unzip -p "$portable" DiskReview/LICENSE.txt | cmp - ../LICENSE
+          gh release upload "$DISKREVIEW_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
