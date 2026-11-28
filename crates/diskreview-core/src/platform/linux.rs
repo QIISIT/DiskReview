@@ -13,6 +13,34 @@ pub fn cache_paths(base: &BaseDirs) -> (&Path, PathBuf, [&'static str; 3]) {
     )
 }
 
+pub fn extra_chromium(base: &BaseDirs) -> Vec<(PathBuf, &'static str)> {
+    vec![
+        (
+            base.cache_dir().join("BraveSoftware/Brave-Browser"),
+            "Brave",
+        ),
+        (base.cache_dir().join("vivaldi"), "Vivaldi"),
+        (
+            base.home_dir()
+                .join(".var/app/org.chromium.Chromium/cache/chromium"),
+            "Chromium",
+        ),
+    ]
+}
+
+pub fn firefox_locations(base: &BaseDirs, deep: bool) -> Vec<PathBuf> {
+    let mut roots = vec![base.cache_dir().join("mozilla/firefox")];
+    if deep {
+        roots.extend([
+            base.home_dir()
+                .join(".var/app/org.mozilla.firefox/cache/mozilla/firefox"),
+            base.home_dir()
+                .join("snap/firefox/common/.cache/mozilla/firefox"),
+        ]);
+    }
+    roots
+}
+
 pub fn local_path(_: &Path) -> bool {
     true
 }

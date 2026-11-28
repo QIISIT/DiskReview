@@ -25,6 +25,21 @@ pub fn cache_paths(base: &BaseDirs) -> (&Path, PathBuf, [&'static str; 3]) {
     )
 }
 
+pub fn extra_chromium(base: &BaseDirs) -> Vec<(PathBuf, &'static str)> {
+    vec![
+        (
+            base.data_local_dir()
+                .join("BraveSoftware/Brave-Browser/User Data"),
+            "Brave",
+        ),
+        (base.data_local_dir().join("Vivaldi/User Data"), "Vivaldi"),
+    ]
+}
+
+pub fn firefox_locations(base: &BaseDirs, _: bool) -> Vec<PathBuf> {
+    vec![base.data_local_dir().join("Mozilla/Firefox/Profiles")]
+}
+
 pub fn local_path(path: &Path) -> bool {
     matches!(path.components().next(), Some(Component::Prefix(prefix))
         if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))

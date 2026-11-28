@@ -6,7 +6,7 @@ use std::fs::{self, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_ENTRIES_PER_SOURCE: usize = 20_000;
 const MAX_ROWS: usize = 10_000;
@@ -95,8 +95,33 @@ pub struct Report {
     pub limited: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Depth {
+    Quick,
+    Deep,
+}
+
 pub fn run(
     folder: Option<PathBuf>,
+    exclusions: &[PathBuf],
+    stop: &AtomicBool,
+    progress: impl FnMut(&str, usize),
+) -> Report {
+    scan(folder, Depth::Deep, exclusions, stop, progress)
+}
+
+pub fn cleanup_scan(
+    depth: Depth,
+    exclusions: &[PathBuf],
+    stop: &AtomicBool,
+    progress: impl FnMut(&str, usize),
+) -> Report {
+    scan(None, depth, exclusions, stop, progress)
+}
+
+fn scan(
+    folder: Option<PathBuf>,
+    depth: Depth,
     exclusions: &[PathBuf],
     stop: &AtomicBool,
     mut progress: impl FnMut(&str, usize),
@@ -110,16 +135,16 @@ pub fn run(
             }],
             Vec::new(),
         ),
-        None => platform::sources(),
+        None => platform::sources(depth == Depth::Deep),
     };
     let mut protected = platform::personal_directories();
     protected.extend(exclusions.iter().cloned());
-    let rule = rules::current();
+    let rules = rules::current();
     let mut report = Report {
         notes,
         ..Report::default()
     };
-    if rule.is_none() {
+    if rules.is_empty() {
         report
             .notes
             .push("Каталог правил не распознан. Распознавание кэша отключено.".into());
@@ -140,7 +165,7 @@ pub fn run(
         scan_source(
             &source,
             &protected,
-            rule.as_ref(),
+            rules.iter().find(|rule| rule.applies(source.kind)),
             stop,
             now,
             &mut report,
@@ -328,9 +353,16 @@ pub(crate) fn inspect(
     } else {
         match rule {
             Some(rule)
-                if source.kind == SourceKind::Chromium
-                    && header_len == header.len()
-                    && rules::chromium_entry(path, &mut file, &header, opened.len())? =>
+                if rule.matches(
+                    path,
+                    &mut file,
+                    &header[..header_len],
+                    opened.len(),
+                    now.duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                        .saturating_sub(rule.min_age_days * DAY),
+                )? =>
             {
                 if old_enough(&metadata, now, rule.min_age_days) {
                     row(
@@ -393,7 +425,10 @@ pub(crate) fn recheck(
 ) -> io::Result<()> {
     let source = sources
         .iter()
-        .find(|source| source.kind == SourceKind::Chromium && source.root == candidate.root)
+        .find(|source| {
+            matches!(source.kind, SourceKind::Chromium | SourceKind::Firefox)
+                && source.root == candidate.root
+        })
         .ok_or_else(|| io::Error::other("источник кэша больше не доступен"))?;
     if candidate.path.parent() != Some(source.root.as_path())
         || is_excluded(&candidate.path, exclusions)
@@ -405,13 +440,13 @@ pub(crate) fn recheck(
     if parent != candidate.parent {
         return Err(io::Error::other("папка изменилась после проверки"));
     }
-    let rule = rules::current();
+    let rules = rules::current();
     let fresh = inspect(
         &candidate.path,
         source,
         &parent,
         exclusions,
-        rule.as_ref(),
+        rules.iter().find(|rule| rule.applies(source.kind)),
         SystemTime::now(),
     )?;
     if fresh.and_then(|row| row.candidate).as_ref() != Some(candidate) {
@@ -435,6 +470,10 @@ fn old_enough(metadata: &Metadata, now: SystemTime, days: u64) -> bool {
 
 fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&path.to_string_lossy())
+}
+
+pub fn same_location(left: &Path, right: &Path) -> bool {
+    platform::contains(left, right) && platform::contains(right, left)
 }
 
 pub fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
@@ -477,11 +516,11 @@ mod tests {
             label: "Тест",
             kind,
         };
-        let rule = rules::load_rule(include_str!("../rules/cache.toml")).unwrap();
+        let rules = rules::current();
         scan_source(
             &source,
             protected,
-            Some(&rule),
+            rules.iter().find(|rule| rule.applies(source.kind)),
             stop,
             SystemTime::now(),
             &mut report,
@@ -552,6 +591,44 @@ mod tests {
         assert_eq!(fs::read(root.join("IMG_0421.tmp")).unwrap(), media);
         let read_only = review(root, SourceKind::Review, &[], &AtomicBool::new(false));
         assert!(read_only.rows.iter().all(|row| row.status != Status::Cache));
+    }
+
+    #[test]
+    fn firefox_cache_requires_matching_key_and_old_unpinned_metadata() {
+        use sha1::{Digest as _, Sha1};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as u32;
+        for (key, fetch, modified, flags, version, corrupt_name, expected) in [
+            ("normal", 1, 1, 0, 3, false, Status::Cache),
+            ("recent-fetch", now, 1, 0, 3, false, Status::Skipped),
+            ("recent-modify", 1, now, 0, 3, false, Status::Skipped),
+            ("pinned", 1, 1, 1, 3, false, Status::Skipped),
+            ("unknown-version", 1, 1, 0, 4, false, Status::Skipped),
+            ("wrong-key", 1, 1, 0, 3, true, Status::Skipped),
+        ] {
+            let key = format!(":https://example.test/{key}");
+            let name = format!(
+                "{:X}",
+                Sha1::digest(if corrupt_name { "other" } else { &key })
+            );
+            let mut data = b"cached example".to_vec();
+            let payload = data.len() as u32;
+            data.extend([0; 6]); // Metadata checksum and one payload chunk hash.
+            for field in [version, 1, fetch, modified, 0, 0, key.len() as u32, flags] {
+                data.extend(field.to_be_bytes());
+            }
+            data.extend(key.as_bytes());
+            data.push(0);
+            data.extend(payload.to_be_bytes());
+            write_age(&root.join(&name), &data, 42);
+            let report = review(root, SourceKind::Firefox, &[], &AtomicBool::new(false));
+            assert_eq!(status(&report, &name), expected, "{key}: {report:?}");
+        }
     }
 
     #[test]

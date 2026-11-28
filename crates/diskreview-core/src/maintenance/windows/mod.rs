@@ -240,25 +240,39 @@ fn remove_component(component: Component) -> Result<String, String> {
         if !winget.exists() {
             return Err("WinGet недоступен. Откройте установленные приложения Windows.".into());
         }
-        let status = Command::new(winget)
-            .args([
-                "uninstall",
-                "--id",
-                "Microsoft.OneDrive",
-                "--exact",
-                "--source",
-                "winget",
-                "--interactive",
-            ])
+        let package = [
+            "--id",
+            "Microsoft.OneDrive",
+            "--exact",
+            "--source",
+            "winget",
+        ];
+        let status = Command::new(&winget)
+            .arg("uninstall")
+            .args(package)
+            .arg("--interactive")
             .status()
-            .map_err(|error| error.to_string())?;
-        return match status.code().unwrap_or(-1) as u32 {
-            0 => Ok("WinGet подтвердил завершение деинсталлятора OneDrive.".into()),
-            0x8A150014 => Ok("WinGet не нашёл OneDrive в списке установленных приложений.".into()),
-            code => Err(format!(
-                "Деинсталлятор OneDrive завершился с кодом 0x{code:08X}."
-            )),
+            .map_err(|error| format!("Не удалось запустить удаление OneDrive. {error}"))?;
+        let code = status.code().unwrap_or(-1) as u32;
+        let check = if code == 0 {
+            Some(
+                Command::new(winget)
+                    .arg("list")
+                    .args(package)
+                    .arg("--disable-interactivity")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .map_err(|error| {
+                        format!("Деинсталлятор завершился. Проверка OneDrive недоступна. {error}")
+                    })?
+                    .status
+                    .code()
+                    .unwrap_or(-1) as u32,
+            )
+        } else {
+            None
         };
+        return onedrive_result(code, check);
     }
     let id = match component {
         Component::Cortana => "Microsoft.549981C3F5F10",
@@ -277,13 +291,42 @@ fn remove_component(component: Component) -> Result<String, String> {
     "#
     );
     let result = powershell(&script, None, None).map_err(|error| error.to_string())?;
-    match result.as_str() {
+    appx_result(component, result.lines().last().unwrap_or_default())
+}
+
+const WINGET_NO_APPLICATIONS_FOUND: u32 = 0x8A150014;
+
+fn onedrive_result(code: u32, check: Option<u32>) -> Result<String, String> {
+    match (code, check) {
+        (0, Some(WINGET_NO_APPLICATIONS_FOUND)) => Ok("OneDrive удалён.".into()),
+        (0, Some(0)) => Err(
+            "Деинсталлятор завершился. OneDrive по-прежнему в списке установленных приложений."
+                .into(),
+        ),
+        (0, Some(code)) => Err(format!(
+            "Деинсталлятор завершился. Проверка OneDrive вернула код 0x{code:08X}."
+        )),
+        (0, None) => {
+            Err("Деинсталлятор завершился. Подтверждение удаления OneDrive недоступно.".into())
+        }
+        (WINGET_NO_APPLICATIONS_FOUND, _) => {
+            Ok("WinGet не обнаружил установленный OneDrive.".into())
+        }
+        (0x800704C7 | 0x8A15010C, _) => Err("Удаление OneDrive отменено.".into()),
+        (code, _) => Err(format!(
+            "Деинсталлятор OneDrive завершился с кодом 0x{code:08X}."
+        )),
+    }
+}
+
+fn appx_result(component: Component, status: &str) -> Result<String, String> {
+    match status {
         "removed" => Ok(format!(
-            "{} удалено из текущего профиля.",
+            "Приложение {} удалено из текущего профиля.",
             component.label()
         )),
         "absent" => Ok(format!(
-            "{} отсутствует в текущем профиле.",
+            "Приложение {} уже отсутствует в текущем профиле.",
             component.label()
         )),
         "protected" => Err("Пакет защищён Windows или запись неоднозначна.".into()),
@@ -332,5 +375,47 @@ pub fn perform(
         }
         Action::Storage => system_settings("ms-settings:storagesense"),
         Action::DiskCleanup => system_command(Path::new("cleanmgr.exe"), None),
+    }
+}
+
+#[cfg(test)]
+mod component_tests {
+    use super::*;
+
+    #[test]
+    fn onedrive_reports_absence_after_uninstall_and_errors_for_unconfirmed_results() {
+        assert_eq!(
+            onedrive_result(0, Some(WINGET_NO_APPLICATIONS_FOUND)).unwrap(),
+            "OneDrive удалён."
+        );
+        assert!(onedrive_result(0, Some(0)).is_err());
+        assert!(onedrive_result(0, Some(1)).is_err());
+        assert!(onedrive_result(0, None).is_err());
+        assert!(
+            onedrive_result(0x800704C7, None)
+                .unwrap_err()
+                .contains("отменено")
+        );
+        assert!(
+            onedrive_result(WINGET_NO_APPLICATIONS_FOUND, None)
+                .unwrap()
+                .contains("не обнаружил")
+        );
+    }
+
+    #[test]
+    fn cortana_reports_removed_absent_and_protected() {
+        assert!(
+            appx_result(Component::Cortana, "removed")
+                .unwrap()
+                .contains("удалено")
+        );
+        assert!(
+            appx_result(Component::Cortana, "absent")
+                .unwrap()
+                .contains("отсутствует")
+        );
+        assert!(appx_result(Component::Cortana, "protected").is_err());
+        assert!(appx_result(Component::Cortana, "unknown").is_err());
     }
 }
