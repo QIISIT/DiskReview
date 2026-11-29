@@ -19,6 +19,7 @@ fn put_with(command: &mut std::process::Command, path: &Path) -> io::Result<()> 
 #[cfg(target_os = "windows")]
 pub fn put(path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize,
@@ -40,7 +41,24 @@ pub fn put(path: &Path) -> io::Result<()> {
             .ok()
             .map_err(io::Error::other)?;
         let _apartment = Apartment;
-        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // Rust file APIs accept both separators in ordinary drive paths. The
+        // Shell parser rejects the mixed paths produced by cache discovery.
+        let normalize = matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+        );
+        let name: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .map(|unit| {
+                if normalize && unit == u16::from(b'/') {
+                    u16::from(b'\\')
+                } else {
+                    unit
+                }
+            })
+            .chain([0])
+            .collect();
         let item: IShellItem =
             SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).map_err(io::Error::other)?;
         let operation: IFileOperation =
@@ -64,6 +82,21 @@ pub fn put(path: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) fn bin_counts(root: &Path) -> io::Result<(i64, i64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
+    use windows::core::PCWSTR;
+
+    let name: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+    let mut info = SHQUERYRBINFO {
+        cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe { SHQueryRecycleBinW(PCWSTR(name.as_ptr()), &mut info) }.map_err(io::Error::other)?;
+    Ok((info.i64NumItems, info.i64Size))
 }
 
 pub fn open() -> io::Result<()> {

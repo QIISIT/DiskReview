@@ -1134,9 +1134,19 @@ impl Controller {
             .values()
             .filter(|(outcome, _)| *outcome == Outcome::Moved)
             .count();
+        let first_problem = outcomes
+            .values()
+            .find(|(outcome, _)| *outcome != Outcome::Moved)
+            .map(|(_, message)| message.clone());
+        let mut can_retry = false;
         if let Some(report) = &mut self.report {
             for (id, row) in report.rows.iter_mut().enumerate() {
                 if let Some((outcome, reason)) = outcomes.remove(&row.path) {
+                    if outcome == Outcome::Failed && row.candidate().is_some() {
+                        row.reason = reason;
+                        can_retry |= self.marked.contains(&id);
+                        continue;
+                    }
                     self.marked.remove(&id);
                     let status = match outcome {
                         Outcome::Moved => Status::Moved,
@@ -1147,23 +1157,29 @@ impl Controller {
                 }
             }
         }
-        window.set_status(
-            format!(
-                "{}В корзине: {moved} · {} · остальных: {}",
-                if batch.stopped {
-                    "Операция остановлена. "
-                } else {
-                    ""
-                },
-                size_text(batch.moved_bytes),
-                attempted - moved,
-            )
-            .into(),
+        let mut summary = format!(
+            "{}В корзине: {moved} · {} · не перенесено: {}",
+            if batch.stopped {
+                "Операция остановлена. "
+            } else {
+                ""
+            },
+            size_text(batch.moved_bytes),
+            attempted - moved,
         );
-        if window.get_section() == 5 {
-            window.set_section(1);
-            if window.get_filter() == 1 && !self.has_candidates() {
-                window.set_filter(0);
+        if let Some(problem) = first_problem {
+            summary.push_str(&format!(". {problem}"));
+        }
+        if window.get_section() == 5 && can_retry {
+            window.set_cleanup_message(summary.into());
+            window.set_status("Оставшиеся файлы можно перенести повторно.".into());
+        } else {
+            window.set_status(summary.into());
+            if window.get_section() == 5 {
+                window.set_section(1);
+                if window.get_filter() == 1 && !self.has_candidates() {
+                    window.set_filter(0);
+                }
             }
         }
         self.refresh_journal(window);

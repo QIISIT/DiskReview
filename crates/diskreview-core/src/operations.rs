@@ -317,13 +317,19 @@ mod tests {
     }
 
     fn fixture() -> (tempfile::TempDir, State, Source, Candidate) {
-        let dir = tempfile::tempdir().unwrap();
+        fixture_in(tempfile::tempdir().unwrap(), "cache")
+    }
+
+    fn fixture_in(
+        dir: tempfile::TempDir,
+        relative: &str,
+    ) -> (tempfile::TempDir, State, Source, Candidate) {
         let source = Source {
-            root: dir.path().join("cache"),
+            root: dir.path().join(relative),
             label: "Chromium",
             kind: SourceKind::Chromium,
         };
-        fs::create_dir(&source.root).unwrap();
+        fs::create_dir_all(&source.root).unwrap();
         let path = source.root.join("0000000000000001_0");
         let mut data = Vec::new();
         data.extend(0xfcfb6d1ba7725c30u64.to_le_bytes());
@@ -358,6 +364,38 @@ mod tests {
         let candidate = row.candidate().unwrap().clone();
         let state = State::open_at(&dir.path().join("state.sqlite3")).unwrap();
         (dir, state, source, candidate)
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn mixed_windows_cache_path_reaches_the_real_recycle_bin() {
+        let base = directories::BaseDirs::new().unwrap();
+        let dir = tempfile::tempdir_in(base.data_local_dir()).unwrap();
+        let (dir, mut state, source, candidate) =
+            fixture_in(dir, r"Microsoft/Edge/User Data\Default\Code Cache/js");
+        let volume = dir.path().ancestors().last().unwrap();
+        let (items_before, bytes_before) = crate::recycle::bin_counts(volume).unwrap();
+        let batch = execute(
+            &mut state,
+            std::slice::from_ref(&candidate),
+            &[source],
+            &AtomicBool::new(false),
+            |_, _| {},
+            crate::recycle::put,
+        );
+        assert_eq!(
+            batch.items[0].outcome,
+            Outcome::Moved,
+            "{}",
+            batch.items[0].message
+        );
+        assert_eq!(batch.moved_bytes, candidate.size());
+        assert!(!candidate.path().exists());
+        let (items_after, bytes_after) = crate::recycle::bin_counts(volume).unwrap();
+        assert!(
+            items_after > items_before && bytes_after - bytes_before >= candidate.size() as i64
+        );
+        assert_eq!(state.journal().unwrap()[0].status, "moved");
     }
 
     #[test]
