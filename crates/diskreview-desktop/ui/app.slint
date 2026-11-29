@@ -2,7 +2,7 @@ import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
-import { ChartRow, ConfirmAction, InventoryView, ServiceRow, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
+import { ChartRow, ConfirmAction, InventoryView, ServiceRow, ServicesView, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
 export { ChartRow, ServiceRow, SystemRow }
 
 export struct DisplayRow {
@@ -18,6 +18,7 @@ export struct DisplayRow {
 
 export struct PlanRow {
     id: int,
+    name: string,
     path: string,
     size: string,
 }
@@ -195,6 +196,9 @@ export component AppWindow inherits Window {
     in-out property <bool> rare-apps: true;
     in property <[ChartRow]> chart;
     in property <[ServiceRow]> services;
+    in-out property <string> service-query;
+    in property <string> service-message;
+    in property <string> result-group;
     in property <[string]> component-names;
     in property <[string]> component-effects;
     in-out property <int> settings-tab;
@@ -224,6 +228,10 @@ export component AppWindow inherits Window {
     callback inventory_uninstall();
     callback retry_changed(bool);
     callback settings_requested(int);
+    callback services_requested();
+    callback services_filtered();
+    callback map_group_requested(int);
+    callback clear_map_group();
     callback service_requested(int, bool);
     callback component_requested(int);
     callback system_requested(int);
@@ -281,7 +289,7 @@ export component AppWindow inherits Window {
                         text: root.section == 0 ? "Состояние диска" :
                             root.section == 1 ? "Очистка файлов" :
                             root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? (root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : "Настройки") :
+                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : "Настройки") :
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
@@ -343,7 +351,7 @@ export component AppWindow inherits Window {
                         spacing: 12px;
                         CleanupCard {
                             heading: "Быстрая очистка";
-                            description: "Проверяет основные профили браузеров и сразу предлагает список для корзины.";
+                            description: "Проверяет основные профили браузеров и предлагает файлы для корзины.";
                             button: "Начать быструю";
                             primary: true;
                             enabled: !root.busy;
@@ -384,10 +392,20 @@ export component AppWindow inherits Window {
                             clicked => { root.scan_requested(true); }
                         }
                         Rectangle { horizontal-stretch: 1; }
+                        if root.section == 1 && root.has-report : Action {
+                            label: "Журнал";
+                            clicked => { root.section_requested(4); }
+                        }
                         Action {
                             label: "Исключения";
                             clicked => { root.section_requested(3); root.settings_requested(0); }
                         }
+                    }
+                    if root.section == 1 && root.result-group != "" : HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: root.result-group; color: Colors.accent-ink; vertical-alignment: center; }
+                        Action { label: "Все категории"; clicked => { root.clear_map_group(); } }
+                        Rectangle { horizontal-stretch: 1; }
                     }
                     HorizontalLayout {
                         spacing: 8px;
@@ -493,7 +511,11 @@ export component AppWindow inherits Window {
                         Text { text: root.page-label; horizontal-stretch: 1; color: Colors.mute; vertical-alignment: center; }
                         Action { label: "Дальше"; enabled: root.has-next; clicked => { root.page_requested(1); } }
                     }
-                    if root.section == 1 : HorizontalLayout {
+                    if root.section == 1 && root.has-report && !root.busy && !root.can-clean : Text {
+                        text: "Нет файлов, доступных для переноса. Причина пропуска указана в сведениях о файле.";
+                        color: Colors.mute; wrap: word-wrap;
+                    }
+                    if root.section == 1 && root.has-report : HorizontalLayout {
                         spacing: 8px;
                         Action {
                             label: "Выбрать весь кэш"; enabled: !root.busy && root.can-clean;
@@ -505,7 +527,7 @@ export component AppWindow inherits Window {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         Action {
-                            label: "В корзину (" + root.marked-count + ")…";
+                            label: "Проверить план (" + root.marked-count + ")…";
                             primary: true;
                             enabled: !root.busy && root.marked-count > 0;
                             clicked => { root.section_requested(5); }
@@ -532,8 +554,8 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     alignment: center;
                                     spacing: 4px;
-                                    Text { text: item.path; color: Colors.ink; wrap: char-wrap; }
-                                    Text { text: item.size; color: Colors.mute; font-size: 12px; }
+                                    Text { text: item.name + " · " + item.size; color: Colors.ink; wrap: char-wrap; }
+                                    Text { text: item.path; color: Colors.mute; font-size: 12px; wrap: char-wrap; }
                                 }
                                 VerticalLayout {
                                     alignment: center;
@@ -596,7 +618,19 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { height: 1px; background: Colors.line; }
                 }
-                if root.section == 3 && root.settings-tab < 5 && (root.settings-tab == 0 || !root.native-windows) : VerticalLayout {
+                if root.section == 3 && root.settings-tab < 5 && !root.native-windows : HorizontalLayout {
+                    spacing: 3px;
+                    Action {
+                        label: "Защита"; tab-style: true; active: root.settings-tab == 0;
+                        clicked => { root.settings_requested(0); }
+                    }
+                    Action {
+                        label: "Службы"; tab-style: true; active: root.settings-tab == 3;
+                        clicked => { root.settings_requested(3); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.section == 3 && (root.settings-tab == 0 || (root.settings-tab < 5 && root.settings-tab != 3 && !root.native-windows)) : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 12px;
                     Text { text: "Защита файлов"; font-size: 17px; font-weight: 650; color: Colors.ink; }
@@ -632,14 +666,23 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.section == 3 && root.native-windows && root.settings-tab > 0 && root.settings-tab < 5 : WindowsSettings {
+                if root.section == 3 && root.settings-tab == 3 : ServicesView {
+                    vertical-stretch: 1;
+                    rows: root.services; query <=> root.service-query; busy: root.busy;
+                    native-profile: root.native-profile; notice: root.service-message;
+                    confirm-title: root.confirm-title; confirm-detail: root.confirm-detail; confirm-label: root.confirm-label;
+                    reload => { root.services_requested(); }
+                    filter => { root.services_filtered(); }
+                    service-request(id, restore) => { root.service_requested(id, restore); }
+                    confirm => { root.confirm_maintenance(); }
+                    cancel => { root.cancel_maintenance(); }
+                }
+                if root.section == 3 && root.native-windows && root.settings-tab > 0 && root.settings-tab < 5 && root.settings-tab != 3 : WindowsSettings {
                     vertical-stretch: 1;
                     tab: root.settings-tab; busy: root.busy; retry <=> root.retry-msi;
-                    services: root.services;
                     component-names: root.component-names; component-effects: root.component-effects;
                     confirm-title: root.confirm-title; confirm-detail: root.confirm-detail; confirm-label: root.confirm-label;
                     retry-changed(value) => { root.retry_changed(value); }
-                    service-request(id, restore) => { root.service_requested(id, restore); }
                     component-request(id) => { root.component_requested(id); }
                     system-request(id) => { root.system_requested(id); }
                     confirm => { root.confirm_maintenance(); }
@@ -669,6 +712,7 @@ export component AppWindow inherits Window {
                 if root.section == 8 : SpaceMap {
                     vertical-stretch: 1;
                     rows: root.chart;
+                    picked(id) => { root.map_group_requested(id); }
                 }
 
                 if root.section == 4 : VerticalLayout {

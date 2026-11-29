@@ -41,12 +41,22 @@ pub struct Row {
     #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
     pub source: &'static str,
+    #[serde(skip)]
+    pub category: Category,
     pub size: u64,
     pub status: Status,
     pub reason: String,
     pub rule: Option<String>,
     #[serde(skip)]
     candidate: Option<Candidate>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Category {
+    WebCache,
+    CodeCache,
+    Temporary,
+    Other,
 }
 
 impl Row {
@@ -270,9 +280,20 @@ pub(crate) fn inspect(
     {
         return Ok(None);
     }
+    let category = match source.kind {
+        SourceKind::Chromium
+            if source.root.parent().and_then(Path::file_name) == Some(OsStr::new("Code Cache")) =>
+        {
+            Category::CodeCache
+        }
+        SourceKind::Chromium | SourceKind::Firefox => Category::WebCache,
+        SourceKind::Temp => Category::Temporary,
+        SourceKind::Review => Category::Other,
+    };
     let row = |status, reason: &str, rule| Row {
         path: path.into(),
         source: source.label,
+        category,
         size: metadata.len(),
         status,
         reason: reason.into(),
@@ -344,46 +365,47 @@ pub(crate) fn inspect(
         }
         header_len += count;
     }
-    let mut decision = if rules::personal_signature(&header[..header_len]) {
+    // Firefox cache2 begins with the response body. Validate its tail and key
+    // before treating a media signature at the start as a standalone file.
+    let valid_cache = match rule {
+        Some(rule) => rule.matches(
+            path,
+            &mut file,
+            &header[..header_len],
+            opened.len(),
+            now.duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+                .saturating_sub(rule.min_age_days * DAY),
+        )?,
+        None => false,
+    };
+    let mut decision = if let Some(rule) = rule.filter(|_| valid_cache) {
+        if old_enough(&metadata, now, rule.min_age_days) {
+            row(
+                Status::Cache,
+                &rule.reason,
+                Some(format!("{}@{}", rule.id, rule.version)),
+            )
+        } else {
+            row(
+                Status::Skipped,
+                "Кэш распознан, но ещё используется или его давность неизвестна.",
+                None,
+            )
+        }
+    } else if rules::personal_signature(&header[..header_len]) {
         row(
             Status::Protected,
             "Заголовок соответствует личным данным.",
             None,
         )
     } else {
-        match rule {
-            Some(rule)
-                if rule.matches(
-                    path,
-                    &mut file,
-                    &header[..header_len],
-                    opened.len(),
-                    now.duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs()
-                        .saturating_sub(rule.min_age_days * DAY),
-                )? =>
-            {
-                if old_enough(&metadata, now, rule.min_age_days) {
-                    row(
-                        Status::Cache,
-                        &rule.reason,
-                        Some(format!("{}@{}", rule.id, rule.version)),
-                    )
-                } else {
-                    row(
-                        Status::Skipped,
-                        "Кэш распознан, но ещё используется или его давность неизвестна.",
-                        None,
-                    )
-                }
-            }
-            _ => row(
-                Status::Skipped,
-                "Поддерживаемый технический формат не подтверждён.",
-                None,
-            ),
-        }
+        row(
+            Status::Skipped,
+            "Поддерживаемый технический формат не подтверждён.",
+            None,
+        )
     };
     let after = file.metadata()?;
     if after.len() != opened.len()
@@ -659,7 +681,11 @@ mod tests {
                 "{:X}",
                 Sha1::digest(if corrupt_name { "other" } else { &key })
             );
-            let mut data = b"cached example".to_vec();
+            let mut data = if key.ends_with("/normal") {
+                b"\xff\xd8\xff\xe0cache response".to_vec()
+            } else {
+                b"cached example".to_vec()
+            };
             let payload = data.len() as u32;
             data.extend([0; 6]); // Metadata checksum and one payload chunk hash.
             for field in [version, 1, fetch, modified, 0, 0, key.len() as u32, flags] {
@@ -672,6 +698,14 @@ mod tests {
             let report = review(root, SourceKind::Firefox, &[], &AtomicBool::new(false));
             assert_eq!(status(&report, &name), expected, "{key}: {report:?}");
         }
+        let plain_image = "A".repeat(40);
+        write_age(
+            &root.join(&plain_image),
+            b"\xff\xd8\xff\xe0standalone image",
+            42,
+        );
+        let report = review(root, SourceKind::Firefox, &[], &AtomicBool::new(false));
+        assert_eq!(status(&report, &plain_image), Status::Protected);
     }
 
     #[test]

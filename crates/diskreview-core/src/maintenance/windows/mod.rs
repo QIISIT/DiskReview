@@ -1,4 +1,4 @@
-use super::{Action, Failure, Mode, Service, ServiceInfo};
+use super::{Action, Failure, Mode, Service, ServiceList};
 use crate::state::State;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
@@ -18,6 +18,7 @@ use winreg::{RegKey, enums::*};
 
 mod components;
 mod msi;
+mod service_list;
 pub(super) use msi::uninstall;
 pub(crate) use msi::valid_product;
 
@@ -123,28 +124,13 @@ pub fn powershell(
     }
 }
 
-pub fn services() -> Result<Vec<ServiceInfo>, String> {
-    let state = State::open().map_err(|error| error.to_string())?;
-    Service::ALL
-        .into_iter()
-        .map(|service| {
-            let saved = state
-                .preference(&format!("service.{}", service.key()))
-                .map_err(|error| error.to_string())?;
-            Ok(ServiceInfo {
-                service,
-                current: service_mode(service)?,
-                saved: saved.as_deref().and_then(Mode::from_arg),
-            })
-        })
-        .collect()
+pub fn services() -> Result<ServiceList, String> {
+    service_list::read()
 }
 
-fn service_mode(service: Service) -> Result<Option<Mode>, String> {
-    let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(
-        r"SYSTEM\CurrentControlSet\Services\{}",
-        service.key()
-    ));
+fn service_mode(name: &str) -> Result<Option<Mode>, String> {
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\{}", name));
     let key = match key {
         Ok(key) => key,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -270,7 +256,7 @@ pub fn perform(
                 &state,
                 service,
                 restore,
-                || service_mode(service),
+                || service_mode(service.key()),
                 |mode| set_mode(service, mode),
             )?;
             Ok(format!(

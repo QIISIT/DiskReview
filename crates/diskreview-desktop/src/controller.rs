@@ -1,9 +1,9 @@
 use crate::{AppWindow, ChartRow, DisplayRow, PlanRow, ServiceRow, SystemRow};
 use diskreview_core::{
     inventory::{self, Inventory},
-    maintenance::{self, Action, Component, Mode, Service},
+    maintenance::{self, Action, Component, Service, ServiceList},
     operations::{self, Batch, Outcome},
-    scan::{self, Candidate, Depth, Report, Row, Status},
+    scan::{self, Candidate, Category, Depth, Report, Row, Status},
     state::{Appearance, State},
 };
 use slint::{Color, ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -22,6 +22,7 @@ enum Event {
     Progress(String),
     Scanned(Report, Depth),
     InventoryUpdated(Inventory),
+    Services(Result<ServiceList, String>),
     MaintenanceResult(Result<String, maintenance::Failure>, Option<String>),
     Maintained(Option<Inventory>),
     Cleaned(Result<Batch, String>),
@@ -32,6 +33,8 @@ struct Job {
     events: mpsc::Receiver<Event>,
 }
 
+type FileGroup = (Category, &'static str);
+
 #[derive(Default)]
 struct Controller {
     state: Option<State>,
@@ -41,6 +44,9 @@ struct Controller {
     marked: BTreeSet<usize>,
     inventory: Option<Inventory>,
     inventory_selected: Option<usize>,
+    services: Option<ServiceList>,
+    chart_groups: Vec<FileGroup>,
+    result_group: Option<FileGroup>,
     pending: Option<Action>,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
@@ -184,15 +190,46 @@ pub fn connect(window: &AppWindow) {
             if section != window.get_section() {
                 controller.inventory_selected = None;
             }
+            if !matches!(section, 1 | 5) {
+                controller.result_group = None;
+            }
             window.set_section(section);
             controller.page = 0;
             controller.refresh_results(&window);
             match section {
-                3 if window.get_settings_tab() == 3 => controller.refresh_services(&window),
+                3 if window.get_settings_tab() == 3 => controller.start_services(&window),
                 4 => controller.refresh_journal(&window),
                 6 | 7 => controller.refresh_inventory(&window),
                 _ => {}
             }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_group_requested(move |id| {
+        if let (Some(window), Ok(index)) = (weak.upgrade(), usize::try_from(id)) {
+            let mut ctrl = app.borrow_mut();
+            if let Some(&group) = ctrl.chart_groups.get(index) {
+                ctrl.result_group = Some(group);
+                ctrl.page = 0;
+                ctrl.selected = None;
+                window.set_query("".into());
+                window.set_filter(0);
+                window.set_section(1);
+                ctrl.refresh_results(&window);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_clear_map_group(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            ctrl.result_group = None;
+            ctrl.page = 0;
+            ctrl.refresh_results(&window);
         }
     });
 
@@ -447,8 +484,24 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             ctrl.clear_confirmation(&window);
             window.set_settings_tab(tab);
             if tab == 3 {
-                ctrl.refresh_services(&window);
+                ctrl.start_services(&window);
             }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_services_requested(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().start_services(&window);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_services_filtered(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow().render_services(&window);
         }
     });
 
@@ -627,6 +680,19 @@ impl Controller {
         );
     }
 
+    fn start_services(&mut self, window: &AppWindow) {
+        if self.job.is_some() || !window.get_native_profile() {
+            return;
+        }
+        self.clear_confirmation(window);
+        self.launch(window, "Читаем список служб…", |_, _| {
+            Event::Services(maintenance::services())
+        });
+        if self.job.is_some() {
+            window.set_service_message("Читаем список служб…".into());
+        }
+    }
+
     fn prepare_personal_deletion(&mut self, window: &AppWindow) -> bool {
         if self.job.is_some() || window.get_section() != 2 || !window.get_native_profile() {
             return false;
@@ -778,16 +844,20 @@ impl Controller {
                     self.report = Some(report);
                     self.page = 0;
                     self.selected = None;
+                    self.result_group = None;
                     self.marked.clear();
-                    let count = self.report.as_ref().map_or(0, |report| {
-                        (0..report.rows.len())
-                            .filter(|&id| self.candidate(id).is_some())
-                            .count()
-                    });
-                    let ready = !partial && depth == Depth::Quick && count > 0;
-                    if ready {
+                    if !partial {
                         self.select_all_candidates();
                     }
+                    let count = if partial {
+                        self.report.as_ref().map_or(0, |report| {
+                            (0..report.rows.len())
+                                .filter(|&id| self.candidate(id).is_some())
+                                .count()
+                        })
+                    } else {
+                        self.marked.len()
+                    };
                     let mode = if depth == Depth::Quick {
                         "Быстрая очистка"
                     } else {
@@ -799,7 +869,7 @@ impl Controller {
                             if partial {
                                 "Проверка остановлена".into()
                             } else if count == 0 {
-                                "Доступного кэша нет".into()
+                                "Нет файлов, доступных для переноса".into()
                             } else {
                                 format!("Готово к переносу: {count}")
                             },
@@ -814,9 +884,9 @@ impl Controller {
                     window.set_scanned(scanned.to_string().into());
                     window.set_has_report(true);
                     window.set_query("".into());
-                    window.set_filter(if ready { 1 } else { 0 });
+                    window.set_filter(if count > 0 { 1 } else { 0 });
                     window.set_busy(false);
-                    window.set_section(if ready { 5 } else { 1 });
+                    window.set_section(1);
                     self.refresh_journal(window);
                     self.refresh_results(window);
                     return;
@@ -840,6 +910,29 @@ impl Controller {
                     window.set_status("Сведения обновлены.".into());
                     self.refresh_inventory(window);
                     self.refresh_journal(window);
+                    return;
+                }
+                Ok(Event::Services(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    match result {
+                        Ok(services) => {
+                            window.set_status(
+                                format!("Служб найдено: {}", services.rows.len()).into(),
+                            );
+                            window.set_service_message(
+                                services.notice.as_deref().unwrap_or_default().into(),
+                            );
+                            self.services = Some(services);
+                        }
+                        Err(error) => {
+                            window.set_service_message(
+                                format!("Не удалось обновить список служб. {error}").into(),
+                            );
+                            window.set_status("Не удалось обновить список служб.".into());
+                        }
+                    }
+                    self.render_services(window);
                     return;
                 }
                 Ok(Event::MaintenanceResult(result, title)) => {
@@ -874,9 +967,11 @@ impl Controller {
                         self.inventory = Some(inventory);
                         self.inventory_selected = None;
                     }
-                    self.refresh_services(window);
                     self.refresh_inventory(window);
                     self.refresh_journal(window);
+                    if window.get_section() == 3 && window.get_settings_tab() == 3 {
+                        self.start_services(window);
+                    }
                     return;
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -891,30 +986,40 @@ impl Controller {
         }
     }
 
-    fn refresh_services(&self, window: &AppWindow) {
-        if !window.get_native_windows() || window.get_settings_tab() != 3 {
-            return;
-        }
-        match maintenance::services() {
-            Ok(services) => window.set_services(model(services.into_iter().map(|item| {
-                ServiceRow {
-                    name: item.service.label().into(),
-                    mode: item.current.map(Mode::label).unwrap_or("Недоступна").into(),
-                    detail: format!(
-                        "{} Сохранённый режим · {}",
-                        item.service.effect(),
-                        item.saved.map(Mode::label).unwrap_or("—")
-                    )
-                    .into(),
-                    can_disable: item.current.is_some_and(|mode| mode != Mode::Disabled),
-                    can_restore: item.saved.is_some() && item.current.is_some(),
-                }
-            }))),
-            Err(error) => {
-                window.set_services(model(std::iter::empty()));
-                window.set_status(format!("Сведения о службах недоступны: {error}").into());
-            }
-        }
+    fn render_services(&self, window: &AppWindow) {
+        let query = window.get_service_query().trim().to_lowercase();
+        window.set_services(model(
+            self.services
+                .iter()
+                .flat_map(|list| &list.rows)
+                .filter(|row| {
+                    query.is_empty()
+                        || row.name.to_lowercase().contains(&query)
+                        || row.key.to_lowercase().contains(&query)
+                })
+                .map(|row| ServiceRow {
+                    id: row
+                        .changeable
+                        .and_then(|service| Service::ALL.iter().position(|&value| value == service))
+                        .map_or(-1, |index| index as i32),
+                    name: row.name.as_str().into(),
+                    key: row.key.as_str().into(),
+                    state: row.status.into(),
+                    mode: row.startup.into(),
+                    detail: row
+                        .changeable
+                        .map_or_else(String::new, |service| {
+                            let mut detail = service.effect().to_owned();
+                            if let Some(mode) = row.saved {
+                                detail.push_str(&format!(" Исходный режим · {}", mode.label()));
+                            }
+                            detail
+                        })
+                        .into(),
+                    can_disable: row.changeable.is_some() && row.can_disable,
+                    can_restore: row.saved.is_some(),
+                }),
+        ));
     }
 
     fn refresh_inventory(&mut self, window: &AppWindow) {
@@ -1030,7 +1135,11 @@ impl Controller {
             )
             .into(),
         );
-        window.set_section(4);
+        if window.get_section() == 5 {
+            window.set_section(1);
+            window.set_query("".into());
+            window.set_filter(if self.has_candidates() { 1 } else { 0 });
+        }
         self.refresh_journal(window);
         self.refresh_results(window);
     }
@@ -1098,6 +1207,12 @@ impl Controller {
         }
     }
 
+    fn has_candidates(&self) -> bool {
+        self.report
+            .as_ref()
+            .is_some_and(|report| (0..report.rows.len()).any(|id| self.candidate(id).is_some()))
+    }
+
     fn exact_exclusion(&self, path: &Path) -> Option<&PathBuf> {
         self.exclusions
             .iter()
@@ -1115,13 +1230,17 @@ impl Controller {
         let plan = self
             .marked
             .iter()
-            .filter_map(|&id| self.candidate(id).map(|entry| (id, entry)))
-            .map(|(id, entry)| {
+            .filter_map(|&id| {
+                let row = self.report.as_ref()?.rows.get(id)?;
+                Some((id, row, self.candidate(id)?))
+            })
+            .map(|(id, row, entry)| {
                 let bytes = volumes.entry(entry.volume()).or_default();
                 *bytes = bytes.saturating_add(entry.size());
                 total = total.saturating_add(entry.size());
                 PlanRow {
                     id: id as i32,
+                    name: display_name(row).into(),
                     path: entry.path().display().to_string().into(),
                     size: size_text(entry.size()).into(),
                 }
@@ -1190,24 +1309,14 @@ impl Controller {
 
     fn refresh_results(&mut self, window: &AppWindow) {
         self.refresh_plan(window);
+        if window.get_section() == 8 {
+            self.refresh_chart(window);
+        }
         let rows = self
             .report
             .as_ref()
             .map(|report| report.rows.as_slice())
             .unwrap_or_default();
-        if window.get_section() == 8 {
-            let largest = rows.first().map_or(1, |row| row.size.max(1));
-            window.set_chart(model(rows.iter().take(15).map(|row| {
-                let status = self.status(row);
-                ChartRow {
-                    name: display_name(row).into(),
-                    amount: size_text(row.size).into(),
-                    label: status.label().into(),
-                    ratio: row.size as f32 / largest as f32,
-                    color_kind: kind_id(status),
-                }
-            })));
-        }
         let query = window.get_query().trim().to_lowercase();
         let filter = if window.get_section() == 2 {
             2
@@ -1218,6 +1327,7 @@ impl Controller {
         let mut cache = 0u64;
         let mut protected = 0;
         let mut can_clean = false;
+        window.set_result_group(self.result_group.map(group_name).unwrap_or_default().into());
         for (id, row) in rows.iter().enumerate() {
             let kind = self.status(row);
             can_clean |= self.state.is_some() && kind == Status::Cache && row.candidate().is_some();
@@ -1228,7 +1338,13 @@ impl Controller {
                 protected += 1;
             }
             if (filter == 0 || filter == kind_id(kind))
-                && (query.is_empty() || row.path.to_string_lossy().to_lowercase().contains(&query))
+                && (window.get_section() != 1
+                    || self
+                        .result_group
+                        .is_none_or(|group| group == file_group(row)))
+                && (query.is_empty()
+                    || row.path.to_string_lossy().to_lowercase().contains(&query)
+                    || display_name(row).to_lowercase().contains(&query))
             {
                 matches.push((id, row, kind));
             }
@@ -1268,6 +1384,39 @@ impl Controller {
         window.set_has_previous(self.page > 0);
         window.set_has_next(self.page + 1 < pages);
         self.refresh_detail(window);
+    }
+
+    fn refresh_chart(&mut self, window: &AppWindow) {
+        let mut totals = BTreeMap::<FileGroup, (u64, usize, usize)>::new();
+        if let Some(report) = &self.report {
+            for (id, row) in report
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.status != Status::Moved)
+            {
+                let (bytes, count, eligible) = totals.entry(file_group(row)).or_default();
+                *bytes = bytes.saturating_add(row.size);
+                *count += 1;
+                *eligible += usize::from(self.candidate(id).is_some());
+            }
+        }
+        let mut groups: Vec<_> = totals.into_iter().collect();
+        groups.sort_by_key(|(key, (bytes, _, _))| (std::cmp::Reverse(*bytes), *key));
+        let largest = groups
+            .first()
+            .map_or(1, |(_, (bytes, _, _))| (*bytes).max(1));
+        self.chart_groups = groups.iter().map(|(key, _)| *key).collect();
+        window.set_chart(model(groups.into_iter().enumerate().map(
+            |(id, (key, (bytes, count, eligible)))| ChartRow {
+                id: id as i32,
+                name: group_name(key).into(),
+                amount: size_text(bytes).into(),
+                label: format!("Файлов: {count} · к переносу: {eligible}").into(),
+                ratio: bytes as f32 / largest as f32,
+                available: eligible > 0,
+            },
+        )));
     }
 
     fn selected_row(&self) -> Option<&Row> {
@@ -1354,11 +1503,34 @@ fn path_text(path: Option<&Path>) -> SharedString {
         .unwrap_or_default()
 }
 
-fn display_name(row: &Row) -> &str {
-    row.path
+fn file_group(row: &Row) -> FileGroup {
+    (row.category, row.source)
+}
+
+fn group_name((category, source): FileGroup) -> String {
+    match category {
+        Category::WebCache => format!("Веб-кэш · {source}"),
+        Category::CodeCache => format!("Кэш кода · {source}"),
+        Category::Temporary => "Временные файлы".into(),
+        Category::Other => source.into(),
+    }
+}
+
+fn display_name(row: &Row) -> String {
+    let name = row
+        .path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("Имя с нестандартной кодировкой")
+        .unwrap_or("Имя с нестандартной кодировкой");
+    let hashed =
+        |key: &str, length| key.len() == length && key.bytes().all(|b| b.is_ascii_hexdigit());
+    if matches!(row.category, Category::WebCache | Category::CodeCache)
+        && (hashed(name, 40) || name.split_once('_').is_some_and(|(key, _)| hashed(key, 16)))
+    {
+        group_name(file_group(row))
+    } else {
+        name.to_owned()
+    }
 }
 
 fn size_text(bytes: u64) -> String {

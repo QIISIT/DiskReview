@@ -1,10 +1,12 @@
 use crate::inventory::MsiProduct;
 use std::sync::atomic::AtomicBool;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     Print,
     Fax,
@@ -77,9 +79,18 @@ impl Mode {
 }
 
 pub struct ServiceInfo {
-    pub service: Service,
-    pub current: Option<Mode>,
+    pub name: String,
+    pub key: String,
+    pub status: &'static str,
+    pub startup: &'static str,
+    pub changeable: Option<Service>,
+    pub can_disable: bool,
     pub saved: Option<Mode>,
+}
+
+pub struct ServiceList {
+    pub rows: Vec<ServiceInfo>,
+    pub notice: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,13 +174,13 @@ impl Component {
     }
 }
 
-pub fn services() -> Result<Vec<ServiceInfo>, String> {
+pub fn services() -> Result<ServiceList, String> {
     #[cfg(target_os = "windows")]
     {
         return windows::services();
     }
     #[cfg(target_os = "linux")]
-    Ok(Vec::new())
+    linux::services()
 }
 
 pub fn perform(
