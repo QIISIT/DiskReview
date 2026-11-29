@@ -50,7 +50,7 @@ fn load_rules(text: &str) -> Vec<Rule> {
                     rule.format.as_str()
                 ),
                 ("chromium-simple-entry", 3, "chromium", "chromium-simple-v5")
-                    | ("firefox-cache2-entry", 2, "firefox", "firefox-cache2-v3")
+                    | ("firefox-cache2-entry", 3, "firefox", "firefox-cache2-v3-v4")
             ) && rule.systems.iter().any(|os| os == std::env::consts::OS)
                 && !rule.reason.trim().is_empty()
         })
@@ -204,8 +204,8 @@ pub(crate) fn chromium_entry(
     Ok(footer[..8] == SIMPLE_FOOTER.to_le_bytes())
 }
 
-// Firefox cache2 v3 stores a big-endian metadata offset at EOF. The
-// metadata header follows the chunk hashes, and the filename is SHA-1(key).
+// Firefox cache2 v3 ends with a metadata offset. Version 4 adds a version
+// word and uses the offset's high bit to mark encrypted metadata.
 fn firefox_entry(path: &Path, file: &mut File, size: u64) -> io::Result<bool> {
     use sha1::{Digest as _, Sha1};
 
@@ -218,10 +218,15 @@ fn firefox_entry(path: &Path, file: &mut File, size: u64) -> io::Result<bool> {
     {
         return Ok(false);
     }
-    let mut offset = [0; 4];
-    file.seek(SeekFrom::End(-4))?;
-    file.read_exact(&mut offset)?;
-    let payload = u64::from(u32::from_be_bytes(offset));
+    let mut trailer = [0; 8];
+    file.seek(SeekFrom::End(-8))?;
+    file.read_exact(&mut trailer)?;
+    let trailer_version = u32::from_be_bytes(trailer[..4].try_into().unwrap());
+    let offset = u32::from_be_bytes(trailer[4..].try_into().unwrap());
+    if trailer_version == 4 && offset & 0x8000_0000 != 0 {
+        return Ok(false);
+    }
+    let payload = u64::from(offset);
     let header_at = payload + 4 + payload.div_ceil(256 * 1024) * 2;
     if header_at + 33 > size - 4 {
         return Ok(false);
@@ -231,11 +236,16 @@ fn firefox_entry(path: &Path, file: &mut File, size: u64) -> io::Result<bool> {
     file.seek(SeekFrom::Start(header_at))?;
     file.read_exact(&mut header)?;
     let field = |offset| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap());
-    if field(0) != 3 || field(28) != 0 {
+    let content_end = match (field(0), trailer_version) {
+        (4, 4) => size - 8,
+        (3, version) if version != 4 => size - 4,
+        _ => return Ok(false),
+    };
+    if field(28) != 0 {
         return Ok(false);
     }
     let key_len = u64::from(field(24));
-    if !(1..=8192).contains(&key_len) || header_at + 33 + key_len > size - 4 {
+    if !(1..=8192).contains(&key_len) || header_at + 33 + key_len > content_end {
         return Ok(false);
     }
     let mut key = vec![0; key_len as usize + 1];
@@ -256,7 +266,7 @@ mod tests {
         assert_eq!(load_rules(catalog).len(), 2);
         assert_eq!(
             load_rules(&catalog.replace("version = 3", "version = 4")).len(),
-            1
+            0
         );
         assert_eq!(
             load_rules(&catalog.replace("chromium-simple-v5", "unknown")).len(),

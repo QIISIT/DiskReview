@@ -676,7 +676,9 @@ mod tests {
             ("recent-fetch", now, 1, 0, 3, false, Status::Cache),
             ("recent-modify", 1, now, 0, 3, false, Status::Cache),
             ("pinned", 1, 1, 1, 3, false, Status::Skipped),
-            ("unknown-version", 1, 1, 0, 4, false, Status::Skipped),
+            ("modern", now, now, 0, 4, false, Status::Cache),
+            ("encrypted", now, now, 2, 4, false, Status::Skipped),
+            ("unknown-version", 1, 1, 0, 5, false, Status::Skipped),
             ("wrong-key", 1, 1, 0, 3, true, Status::Skipped),
         ] {
             let key = format!(":https://example.test/{key}");
@@ -684,7 +686,7 @@ mod tests {
                 "{:X}",
                 Sha1::digest(if corrupt_name { "other" } else { &key })
             );
-            let mut data = if key.ends_with("/normal") {
+            let mut data = if key.ends_with("/normal") || key.ends_with("/modern") {
                 b"\xff\xd8\xff\xe0cache response".to_vec()
             } else {
                 b"cached example".to_vec()
@@ -696,7 +698,15 @@ mod tests {
             }
             data.extend(key.as_bytes());
             data.push(0);
-            data.extend(payload.to_be_bytes());
+            if version == 4 {
+                data.extend(version.to_be_bytes());
+            }
+            let offset = if flags == 2 {
+                payload | 0x8000_0000
+            } else {
+                payload
+            };
+            data.extend(offset.to_be_bytes());
             write_age(&root.join(&name), &data, 0);
             let report = review(root, SourceKind::Firefox, &[], &AtomicBool::new(false));
             assert_eq!(status(&report, &name), expected, "{key}: {report:?}");

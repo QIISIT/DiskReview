@@ -10,8 +10,8 @@ reason = "Имя, заголовок и конец записи соответс
 
 [[cache]]
 id = "firefox-cache2-entry"
-version = 2
+version = 3
 systems = ["linux", "windows"]
 source = "firefox"
-format = "firefox-cache2-v3"
-reason = "Формат Firefox cache2 v3 подтверждён, имя соответствует ключу записи."
+format = "firefox-cache2-v3-v4"
+reason = "Формат Firefox cache2 подтверждён, имя соответствует ключу записи."
