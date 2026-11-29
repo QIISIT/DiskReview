@@ -13,17 +13,21 @@ export global Colors {
     out property <color> canvas: adjusted-background(background-base, dim);
     out property <bool> light-surface: is-light(canvas);
     out property <bool> custom-surface: custom-background || dim;
-    out property <color> sidebar: custom-surface ? canvas.mix(light-surface ? #000 : #fff, 0.045) : light ? #eef1e8 : #1a1d18;
-    out property <color> panel: custom-surface ? canvas.mix(#fff, light-surface ? 0.20 : 0.045) : light ? #ffffff : #1e211c;
-    out property <color> line: custom-surface ? canvas.mix(light-surface ? #000 : #fff, 0.18) : light ? #d5ddcf : #343b31;
+    out property <color> sidebar: custom-surface ? blend(canvas, light-surface ? #000 : #fff, 0.045) : light ? #eef1e8 : #1a1d18;
+    out property <color> panel: custom-surface ? blend(canvas, #fff, light-surface ? 0.20 : 0.045) : light ? #ffffff : #1e211c;
+    out property <color> line: custom-surface ? blend(canvas, light-surface ? #000 : #fff, 0.18) : light ? #d5ddcf : #343b31;
     out property <color> ink: light-surface ? #182017 : #eef2e9;
-    out property <color> mute: custom-surface ? ink.mix(canvas, 0.23) : light ? #515e4f : #a9b5a5;
+    out property <color> mute: custom-surface ? blend(ink, canvas, 0.23) : light ? #515e4f : #a9b5a5;
     out property <color> accent: custom-accent ? accent-choice : preset-accent;
     out property <color> accent-ink: custom-accent || custom-surface ? readable-accent(accent, panel) : accent;
     out property <color> on-accent: custom-accent ? foreground(accent) : light ? #ffffff : #172510;
-    out property <color> selected: custom-accent || custom-surface ? panel.mix(accent-ink, 0.18) : light ? #dfead5 : #303c28;
+    out property <color> selected: custom-accent || custom-surface ? blend(panel, accent-ink, 0.18) : light ? #dfead5 : #303c28;
     out property <color> protected: light-surface ? #225d67 : #8ed5db;
-    out property <color> hover: custom-surface ? canvas.mix(light-surface ? #000 : #fff, 0.10) : light ? #e7ede1 : #272c25;
+    out property <color> hover: custom-surface ? blend(canvas, light-surface ? #000 : #fff, 0.10) : light ? #e7ede1 : #272c25;
+
+    pure function blend(base: color, overlay: color, amount: float) -> color {
+        return overlay.mix(base, amount);
+    }
 
     public pure function is-light(shade: color) -> bool {
         return shade.to-oklch().lightness > 0.60;
@@ -34,13 +38,13 @@ export global Colors {
     }
 
     public pure function adjusted-background(shade: color, dimmed: bool) -> color {
-        return dimmed ? shade.mix(#000, 0.30) : shade;
+        return dimmed ? blend(shade, #000, 0.30) : shade;
     }
 
     public pure function readable-accent(hue: color, surface: color) -> color {
         let tint = hue.to-oklch().lightness;
         let surface-lightness = surface.to-oklch().lightness;
-        return abs(tint - surface-lightness) >= 0.35 ? hue : hue.mix(foreground(surface), 0.72);
+        return abs(tint - surface-lightness) >= 0.35 ? hue : blend(hue, foreground(surface), 0.72);
     }
 }
 
