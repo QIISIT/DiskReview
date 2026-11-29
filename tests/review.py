@@ -65,18 +65,14 @@ def main():
         assert not report["notes"], report
 
         if sys.platform == "linux":
-            # Filesystems may advance access time when data is read.
-            for name in samples:
-                os.utime(root / name, (old, old))
             code = root.parents[2] / "Profile 1" / "Code Cache" / "js" / "0000000000000003_0"
             code.parent.mkdir(parents=True)
             code.write_bytes(cache_entry())
-            os.utime(code, (old, old))
             report = run(binary, [], environment)
             cache = {Path(row["path"]): row["rule"] for row in report["rows"] if row["status"] == "cache"}
             assert cache == {
-                root / "0000000000000001_0": "chromium-simple-entry@2",
-                code: "chromium-simple-entry@2",
+                root / "0000000000000001_0": "chromium-simple-entry@3",
+                code: "chromium-simple-entry@3",
             }, report
             assert code.read_bytes() == cache_entry()
             assert not (tmp / "state").exists()

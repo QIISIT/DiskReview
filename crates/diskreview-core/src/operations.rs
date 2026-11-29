@@ -1,6 +1,7 @@
 use crate::platform::{self, Source};
 use crate::scan::{self, Candidate};
 use crate::state::State;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,7 @@ pub fn clean(
 ) -> Result<Batch, String> {
     let mut state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
+    ensure_browsers_closed(items.iter().filter_map(|item| item.browser))?;
     let (sources, _) = platform::sources(true);
     Ok(execute(
         &mut state,
@@ -56,11 +58,18 @@ pub fn clean(
     ))
 }
 
-pub struct PersonalFile(Candidate);
+pub struct PersonalFile(Candidate, bool);
+
+impl PersonalFile {
+    pub fn is_personal(&self) -> bool {
+        self.1
+    }
+}
 
 /// Capture the identity of the single file before asking for confirmation.
 pub fn prepare_personal_file(path: &Path) -> io::Result<PersonalFile> {
-    scan::personal_snapshot(path).map(PersonalFile)
+    let (candidate, personal) = scan::personal_snapshot(path)?;
+    Ok(PersonalFile(candidate, personal))
 }
 
 pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Batch, String> {
@@ -73,10 +82,18 @@ pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Bat
         });
     }
     let candidate = &file.0;
+    let (sources, _) = platform::sources(true);
+    ensure_browsers_closed(sources.iter().filter_map(|source| {
+        (matches!(
+            source.kind,
+            platform::SourceKind::Chromium | platform::SourceKind::Firefox
+        ) && scan::same_location(&source.root, &candidate.root))
+        .then_some(source.label)
+    }))?;
     let item = process(
         &mut state,
         candidate,
-        |exclusions| recheck_personal(candidate, &exclusions),
+        |exclusions| recheck_personal(file, &exclusions),
         &mut crate::recycle::put,
     );
     let moved_bytes = if item.outcome == Outcome::Moved {
@@ -91,16 +108,56 @@ pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Bat
     })
 }
 
-fn recheck_personal(candidate: &Candidate, exclusions: &[PathBuf]) -> io::Result<()> {
+fn recheck_personal(file: &PersonalFile, exclusions: &[PathBuf]) -> io::Result<()> {
+    let candidate = &file.0;
     if scan::is_excluded(candidate.path(), exclusions) {
         return Err(io::Error::other(
             "Путь защищён пользовательским исключением.",
         ));
     }
-    if scan::personal_snapshot(candidate.path())? != *candidate {
+    let (current, personal) = scan::personal_snapshot(candidate.path())?;
+    if current != *candidate || personal != file.1 {
         return Err(io::Error::other("Файл изменился после подтверждения."));
     }
     Ok(())
+}
+
+fn ensure_browsers_closed(browsers: impl Iterator<Item = &'static str>) -> Result<(), String> {
+    let browsers: BTreeSet<_> = browsers.collect();
+    if browsers.is_empty() {
+        return Ok(());
+    }
+    let processes = platform::process_names()
+        .map_err(|error| format!("Не удалось проверить, закрыты ли браузеры. {error}"))?;
+    let running: Vec<_> = browsers
+        .into_iter()
+        .filter(|browser| {
+            processes
+                .iter()
+                .any(|name| is_browser_process(browser, name))
+        })
+        .collect();
+    if !running.is_empty() {
+        return Err(format!(
+            "Закройте браузеры перед очисткой: {}. Затем повторите перенос.",
+            running.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn is_browser_process(browser: &str, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    match browser {
+        "Firefox" => matches!(name, "firefox" | "firefox-esr" | "firefox-bin"),
+        "Chrome" => matches!(name, "chrome" | "google-chrome" | "google-chrome-stable"),
+        "Chromium" => matches!(name, "chrome" | "chromium" | "chromium-browser"),
+        "Edge" => matches!(name, "msedge" | "microsoft-edge" | "microsoft-edge-stable"),
+        "Brave" => matches!(name, "brave" | "brave-browser" | "brave-browser-stable"),
+        "Vivaldi" => matches!(name, "vivaldi" | "vivaldi-bin" | "vivaldi-stable"),
+        _ => false,
+    }
 }
 
 pub fn open_trash() -> io::Result<()> {
@@ -208,13 +265,14 @@ mod tests {
         let path = dir.path().join("Личный файл.txt");
         fs::write(&path, b"original").unwrap();
         let file = prepare_personal_file(&path).unwrap();
+        assert!(file.is_personal());
         let mut state = State::open_at(&dir.path().join("state/review.sqlite3")).unwrap();
 
         state.add_exclusion(&path).unwrap();
         let removed = process(
             &mut state,
             &file.0,
-            |exclusions| recheck_personal(&file.0, &exclusions),
+            |exclusions| recheck_personal(&file, &exclusions),
             &mut |_| panic!("excluded file cannot reach the trash"),
         );
         assert_eq!(removed.outcome, Outcome::Skipped);
@@ -224,7 +282,7 @@ mod tests {
         let removed = process(
             &mut state,
             &file.0,
-            |exclusions| recheck_personal(&file.0, &exclusions),
+            |exclusions| recheck_personal(&file, &exclusions),
             &mut |_| panic!("changed file cannot reach the trash"),
         );
         assert_eq!(removed.outcome, Outcome::Skipped);
@@ -232,11 +290,30 @@ mod tests {
         let removed = process(
             &mut state,
             &updated.0,
-            |exclusions| recheck_personal(&updated.0, &exclusions),
+            |exclusions| recheck_personal(&updated, &exclusions),
             &mut |path| fs::remove_file(path),
         );
         assert_eq!(removed.outcome, Outcome::Moved);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn distinguishes_an_ordinary_file_from_a_photo_without_an_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unnamed");
+        fs::write(&path, b"ordinary cache entry").unwrap();
+        assert!(!prepare_personal_file(&path).unwrap().is_personal());
+        fs::write(&path, b"\xff\xd8\xff\xe0personal photo").unwrap();
+        assert!(prepare_personal_file(&path).unwrap().is_personal());
+    }
+
+    #[test]
+    fn checks_only_processes_for_the_selected_browser() {
+        assert!(is_browser_process("Firefox", "FireFox.EXE"));
+        assert!(is_browser_process("Firefox", "firefox-esr"));
+        assert!(!is_browser_process("Firefox", "chromium"));
+        assert!(!is_browser_process("Edge", "msedgewebview2.exe"));
+        assert!(platform::process_names().is_ok_and(|names| !names.is_empty()));
     }
 
     fn fixture() -> (tempfile::TempDir, State, Source, Candidate) {

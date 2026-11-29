@@ -187,14 +187,20 @@ pub fn connect(window: &AppWindow) {
         if let Some(window) = weak.upgrade() {
             let mut controller = app.borrow_mut();
             controller.clear_confirmation(&window);
-            if section != window.get_section() {
+            let previous = window.get_section();
+            if section != previous {
                 controller.inventory_selected = None;
             }
             if !matches!(section, 1 | 5) {
                 controller.result_group = None;
             }
             window.set_section(section);
-            controller.page = 0;
+            if !matches!((previous, section), (1, 5) | (5, 1)) {
+                controller.page = 0;
+            }
+            if section == 5 {
+                window.set_cleanup_message("".into());
+            }
             controller.refresh_results(&window);
             match section {
                 3 if window.get_settings_tab() == 3 => controller.start_services(&window),
@@ -348,7 +354,7 @@ pub fn connect(window: &AppWindow) {
             if let Some(file) = ctrl.pending_personal.take()
                 && confirm
                 && ctrl.job.is_none()
-                && window.get_section() == 2
+                && matches!(window.get_section(), 1 | 2)
                 && window.get_native_profile()
             {
                 ctrl.launch(
@@ -694,7 +700,10 @@ impl Controller {
     }
 
     fn prepare_personal_deletion(&mut self, window: &AppWindow) -> bool {
-        if self.job.is_some() || window.get_section() != 2 || !window.get_native_profile() {
+        if self.job.is_some()
+            || !matches!(window.get_section(), 1 | 2)
+            || !window.get_native_profile()
+        {
             return false;
         }
         let Some(row) = self
@@ -705,11 +714,13 @@ impl Controller {
         };
         match operations::prepare_personal_file(&row.path) {
             Ok(file) => {
+                window.set_trash_warning(file.is_personal());
+                window.set_trash_path(row.path.to_string_lossy().as_ref().into());
                 self.pending_personal = Some(file);
                 true
             }
             Err(error) => {
-                window.set_status(format!("Корзина недоступна для этого файла. {error}").into());
+                Self::show_trash_error(window, format!("Файл остался на месте. {error}"));
                 false
             }
         }
@@ -717,7 +728,7 @@ impl Controller {
 
     fn can_trash_personal(&self, row: &Row) -> bool {
         self.state.is_some()
-            && row.status == Status::Protected
+            && (row.status == Status::Protected || row.status == Status::Skipped && row.manual)
             && !scan::is_excluded(&row.path, &self.exclusions)
     }
 
@@ -733,6 +744,7 @@ impl Controller {
         if plan.is_empty() {
             return;
         }
+        window.set_cleanup_message("".into());
         self.launch(
             window,
             "Перепроверяем выбранные файлы…",
@@ -744,6 +756,18 @@ impl Controller {
                 }))
             },
         );
+    }
+
+    fn show_trash_error(window: &AppWindow, message: String) {
+        window.set_status(message.as_str().into());
+        if window.get_section() == 5 {
+            window.set_cleanup_message(message.into());
+        } else {
+            window.set_operation_title("Перенос в корзину".into());
+            window.set_operation_message(message.into());
+            window.set_operation_can_retry(false);
+            window.invoke_show_operation_result();
+        }
     }
 
     fn start_maintenance(&mut self, window: &AppWindow, action: Action) {
@@ -896,9 +920,10 @@ impl Controller {
                     window.set_busy(false);
                     match result {
                         Ok(batch) => self.cleanup_finished(window, batch),
-                        Err(error) => {
-                            window.set_status(format!("Не удалось начать перенос: {error}").into())
-                        }
+                        Err(error) => Self::show_trash_error(
+                            window,
+                            format!("Файлы остались на месте. {error}"),
+                        ),
                     }
                     return;
                 }
@@ -1137,8 +1162,9 @@ impl Controller {
         );
         if window.get_section() == 5 {
             window.set_section(1);
-            window.set_query("".into());
-            window.set_filter(if self.has_candidates() { 1 } else { 0 });
+            if window.get_filter() == 1 && !self.has_candidates() {
+                window.set_filter(0);
+            }
         }
         self.refresh_journal(window);
         self.refresh_results(window);
@@ -1226,6 +1252,7 @@ impl Controller {
             .filter(|&id| self.candidate(id).is_some())
             .collect();
         let mut volumes = BTreeMap::<_, u64>::new();
+        let mut categories = BTreeMap::<FileGroup, (usize, u64)>::new();
         let mut total = 0u64;
         let plan = self
             .marked
@@ -1238,6 +1265,9 @@ impl Controller {
                 let bytes = volumes.entry(entry.volume()).or_default();
                 *bytes = bytes.saturating_add(entry.size());
                 total = total.saturating_add(entry.size());
+                let (count, bytes) = categories.entry(file_group(row)).or_default();
+                *count += 1;
+                *bytes = bytes.saturating_add(entry.size());
                 PlanRow {
                     id: id as i32,
                     name: display_name(row).into(),
@@ -1252,6 +1282,17 @@ impl Controller {
             .collect::<Vec<_>>()
             .join("   ");
         window.set_marked_count(plan.len() as i32);
+        window.set_marked_size(size_text(total).into());
+        window.set_plan_categories(model(categories.into_iter().map(
+            |(group, (count, bytes))| {
+                format!(
+                    "{} · {} · файлов: {count}",
+                    group_name(group),
+                    size_text(bytes)
+                )
+                .into()
+            },
+        )));
         window.set_plan_size(
             format!(
                 "Выбрано: {} · {}
@@ -1309,6 +1350,9 @@ impl Controller {
 
     fn refresh_results(&mut self, window: &AppWindow) {
         self.refresh_plan(window);
+        if window.get_section() == 5 {
+            return;
+        }
         if window.get_section() == 8 {
             self.refresh_chart(window);
         }

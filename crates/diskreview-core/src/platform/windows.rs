@@ -7,6 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -117,4 +118,37 @@ pub fn identity(file: &File, _: &Metadata) -> io::Result<Identity> {
         entry: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
         links: u64::from(info.nNumberOfLinks),
     })
+}
+
+pub fn process_names() -> io::Result<Vec<String>> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut names = Vec::new();
+    let mut present = unsafe { Process32FirstW(snapshot, &mut entry) };
+    while present != 0 {
+        let end = entry
+            .szExeFile
+            .iter()
+            .position(|&ch| ch == 0)
+            .unwrap_or(entry.szExeFile.len());
+        names.push(String::from_utf16_lossy(&entry.szExeFile[..end]));
+        present = unsafe { Process32NextW(snapshot, &mut entry) };
+    }
+    let result = io::Error::last_os_error();
+    unsafe { CloseHandle(snapshot) };
+    if result.raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+        return Err(result);
+    }
+    Ok(names)
 }

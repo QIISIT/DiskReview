@@ -13,7 +13,7 @@ use linux as os;
 #[cfg(target_os = "windows")]
 use windows as os;
 
-pub use os::{contains, directory_identity, identity, open_file, owned, special};
+pub use os::{contains, directory_identity, identity, open_file, owned, process_names, special};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {

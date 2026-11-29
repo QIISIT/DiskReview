@@ -24,7 +24,6 @@ pub(crate) struct Rule {
     systems: Vec<String>,
     source: String,
     format: String,
-    pub min_age_days: u64,
     pub reason: String,
 }
 
@@ -50,10 +49,9 @@ fn load_rules(text: &str) -> Vec<Rule> {
                     rule.source.as_str(),
                     rule.format.as_str()
                 ),
-                ("chromium-simple-entry", 2, "chromium", "chromium-simple-v5")
-                    | ("firefox-cache2-entry", 1, "firefox", "firefox-cache2-v3")
+                ("chromium-simple-entry", 3, "chromium", "chromium-simple-v5")
+                    | ("firefox-cache2-entry", 2, "firefox", "firefox-cache2-v3")
             ) && rule.systems.iter().any(|os| os == std::env::consts::OS)
-                && (1..=3650).contains(&rule.min_age_days)
                 && !rule.reason.trim().is_empty()
         })
         .collect()
@@ -74,7 +72,6 @@ impl Rule {
         file: &mut File,
         header: &[u8],
         size: u64,
-        cutoff: u64,
     ) -> io::Result<bool> {
         match self.source.as_str() {
             "chromium" => {
@@ -83,7 +80,7 @@ impl Rule {
                 };
                 chromium_entry(path, file, header, size)
             }
-            "firefox" => firefox_entry(path, file, size, cutoff),
+            "firefox" => firefox_entry(path, file, size),
             _ => Ok(false),
         }
     }
@@ -209,7 +206,7 @@ pub(crate) fn chromium_entry(
 
 // Firefox cache2 v3 stores a big-endian metadata offset at EOF. The
 // metadata header follows the chunk hashes, and the filename is SHA-1(key).
-fn firefox_entry(path: &Path, file: &mut File, size: u64, cutoff: u64) -> io::Result<bool> {
+fn firefox_entry(path: &Path, file: &mut File, size: u64) -> io::Result<bool> {
     use sha1::{Digest as _, Sha1};
 
     let Some(name) = path.file_name().and_then(OsStr::to_str) else {
@@ -234,7 +231,7 @@ fn firefox_entry(path: &Path, file: &mut File, size: u64, cutoff: u64) -> io::Re
     file.seek(SeekFrom::Start(header_at))?;
     file.read_exact(&mut header)?;
     let field = |offset| u32::from_be_bytes(header[offset..offset + 4].try_into().unwrap());
-    if field(0) != 3 || field(28) != 0 || u64::from(field(8).max(field(12))) > cutoff {
+    if field(0) != 3 || field(28) != 0 {
         return Ok(false);
     }
     let key_len = u64::from(field(24));
@@ -258,14 +255,13 @@ mod tests {
         let catalog = include_str!("../rules/cache.toml");
         assert_eq!(load_rules(catalog).len(), 2);
         assert_eq!(
-            load_rules(&catalog.replace("version = 2", "version = 3")).len(),
+            load_rules(&catalog.replace("version = 3", "version = 4")).len(),
             1
         );
         assert_eq!(
             load_rules(&catalog.replace("chromium-simple-v5", "unknown")).len(),
             1
         );
-        assert!(load_rules(&catalog.replace("min_age_days = 7", "min_age_days = 0")).is_empty());
         assert!(load_rules("[broken").is_empty());
     }
 }

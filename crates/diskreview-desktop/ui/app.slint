@@ -184,10 +184,15 @@ export component AppWindow inherits Window {
     in property <bool> can-protect;
     in property <bool> can-unprotect;
     in property <bool> can-trash-personal;
+    in property <bool> trash-warning;
+    in property <string> trash-path;
     in property <bool> can-clean;
     in property <int> marked-count;
+    in property <string> marked-size;
     in property <[PlanRow]> plan;
     in property <string> plan-size;
+    in property <[string]> plan-categories;
+    in property <string> cleanup-message;
     out property <bool> native-windows: native-profile && os-name == "Windows";
     in property <[SystemRow]> inventory-rows;
     in property <SystemRow> inventory-selected;
@@ -489,8 +494,8 @@ export component AppWindow inherits Window {
                                     label: "Открыть папку";
                                     clicked => { root.file_location_requested(); }
                                 }
-                                if root.section == 2 && root.can-trash-personal : Action {
-                                    label: "Удалить";
+                                if root.can-trash-personal : Action {
+                                    label: "В корзину…";
                                     enabled: !root.busy;
                                     clicked => { if root.prepare_personal_deletion() { personal_popup.show(); } }
                                 }
@@ -512,7 +517,7 @@ export component AppWindow inherits Window {
                         Action { label: "Дальше"; enabled: root.has-next; clicked => { root.page_requested(1); } }
                     }
                     if root.section == 1 && root.has-report && !root.busy && !root.can-clean : Text {
-                        text: "Нет файлов, доступных для переноса. Причина пропуска указана в сведениях о файле.";
+                        text: "Подтверждённого кэша нет. Выберите файл, чтобы увидеть причину и доступные действия.";
                         color: Colors.mute; wrap: word-wrap;
                     }
                     if root.section == 1 && root.has-report : HorizontalLayout {
@@ -527,7 +532,7 @@ export component AppWindow inherits Window {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         Action {
-                            label: "Проверить план (" + root.marked-count + ")…";
+                            label: "Очистить (" + root.marked-count + " · " + root.marked-size + ")…";
                             primary: true;
                             enabled: !root.busy && root.marked-count > 0;
                             clicked => { root.section_requested(5); }
@@ -540,8 +545,19 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Text { text: root.plan-size; color: Colors.accent-ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
                     Text {
-                        text: "После подтверждения выбранные файлы будут переданы в системную корзину. Место освободится после её очистки.";
+                        text: "Закройте браузеры из списка и нажмите «Переместить в корзину». Место освободится после очистки корзины.";
                         color: Colors.mute; wrap: word-wrap;
+                    }
+                    if root.cleanup-message != "" : Text {
+                        text: root.cleanup-message;
+                        color: Colors.ink; wrap: word-wrap;
+                    }
+                    if root.plan-categories.length > 0 : ListView {
+                        height: min(82px, 25px * root.plan-categories.length);
+                        for title in root.plan-categories : Text {
+                            height: 25px;
+                            text: title; color: Colors.accent-ink; overflow: elide;
+                        }
                     }
                     ListView {
                         vertical-stretch: 1;
@@ -754,7 +770,7 @@ export component AppWindow inherits Window {
 
     personal_popup := PopupWindow {
         width: 410px;
-        height: 133px;
+        height: 167px;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         close-policy: no-auto-close;
@@ -767,11 +783,13 @@ export component AppWindow inherits Window {
                 padding: 20px;
                 spacing: 14px;
                 Text {
-                    text: "Вы можете потерять свои личные данные. Вы уверены в этом?";
+                    text: root.trash-warning ? "Вы можете потерять свои личные данные. Вы уверены в этом?" :
+                        "Переместить выбранный файл в корзину?";
                     color: Colors.ink;
                     font-size: 16px;
                     wrap: word-wrap;
                 }
+                Text { text: root.trash-path; color: Colors.mute; font-size: 12px; overflow: elide; }
                 HorizontalLayout {
                     spacing: 8px;
                     Action {

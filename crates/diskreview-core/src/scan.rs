@@ -6,7 +6,7 @@ use std::fs::{self, Metadata};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 const MAX_ENTRIES_PER_SOURCE: usize = 20_000;
 const MAX_ROWS: usize = 10_000;
@@ -49,6 +49,8 @@ pub struct Row {
     pub rule: Option<String>,
     #[serde(skip)]
     candidate: Option<Candidate>,
+    #[serde(skip)]
+    pub manual: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -80,6 +82,7 @@ pub struct Candidate {
     pub(crate) size: u64,
     modified: SystemTime,
     pub(crate) rule: String,
+    pub(crate) browser: Option<&'static str>,
 }
 
 impl Candidate {
@@ -299,6 +302,7 @@ pub(crate) fn inspect(
         reason: reason.into(),
         rule,
         candidate: None,
+        manual: false,
     };
     if is_excluded(path, protected) {
         return Ok(Some(row(
@@ -368,32 +372,15 @@ pub(crate) fn inspect(
     // Firefox cache2 begins with the response body. Validate its tail and key
     // before treating a media signature at the start as a standalone file.
     let valid_cache = match rule {
-        Some(rule) => rule.matches(
-            path,
-            &mut file,
-            &header[..header_len],
-            opened.len(),
-            now.duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                .saturating_sub(rule.min_age_days * DAY),
-        )?,
+        Some(rule) => rule.matches(path, &mut file, &header[..header_len], opened.len())?,
         None => false,
     };
     let mut decision = if let Some(rule) = rule.filter(|_| valid_cache) {
-        if old_enough(&metadata, now, rule.min_age_days) {
-            row(
-                Status::Cache,
-                &rule.reason,
-                Some(format!("{}@{}", rule.id, rule.version)),
-            )
-        } else {
-            row(
-                Status::Skipped,
-                "Кэш распознан, но ещё используется или его давность неизвестна.",
-                None,
-            )
-        }
+        row(
+            Status::Cache,
+            &rule.reason,
+            Some(format!("{}@{}", rule.id, rule.version)),
+        )
     } else if rules::personal_signature(&header[..header_len]) {
         row(
             Status::Protected,
@@ -418,23 +405,26 @@ pub(crate) fn inspect(
             None,
         )));
     }
-    if let Some(rule) = &decision.rule
-        && path.to_str().is_some()
-    {
-        decision.candidate = Some(Candidate {
-            path: path.to_owned(),
-            root: source.root.clone(),
-            identity,
-            parent: parent.clone(),
-            size: after.len(),
-            modified: after.modified()?,
-            rule: rule.clone(),
-        });
+    if path.to_str().is_some() {
+        if let Some(rule) = &decision.rule {
+            decision.candidate = Some(Candidate {
+                path: path.to_owned(),
+                root: source.root.clone(),
+                identity,
+                parent: parent.clone(),
+                size: after.len(),
+                modified: after.modified()?,
+                rule: rule.clone(),
+                browser: Some(source.label),
+            });
+        } else {
+            decision.manual = true;
+        }
     }
     Ok(Some(decision))
 }
 
-pub(crate) fn personal_snapshot(path: &Path) -> io::Result<Candidate> {
+pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
     if !platform::valid_path(path) || path.to_str().is_none() {
         return Err(io::Error::other("Путь к файлу недоступен."));
     }
@@ -449,7 +439,7 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<Candidate> {
     if !valid(&meta) {
         return Err(io::Error::other("Для этого типа файла корзина недоступна."));
     }
-    let file = platform::open_file(path)?;
+    let mut file = platform::open_file(path)?;
     let opened = file.metadata()?;
     let identity = platform::identity(&file, &opened)?;
     if !valid(&opened)
@@ -466,15 +456,31 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<Candidate> {
     if platform::identity(&file, &meta)? != identity {
         return Err(io::Error::other("Файл был заменён."));
     }
-    Ok(Candidate {
-        path: path.into(),
-        root: root.into(),
-        identity,
-        parent,
-        size: opened.len(),
-        modified: opened.modified()?,
-        rule: "manual-personal@1".into(),
-    })
+    let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+    let mut header = Vec::with_capacity(SIMPLE_RECORD_LEN as usize);
+    (&mut file)
+        .take(SIMPLE_RECORD_LEN)
+        .read_to_end(&mut header)?;
+    let personal = rules::personal_extension(&extension.to_ascii_lowercase())
+        || rules::personal_signature(&header)
+        || is_excluded(path, &platform::personal_directories());
+    let after = file.metadata()?;
+    if after.len() != opened.len() || after.modified()? != opened.modified()? {
+        return Err(io::Error::other("Файл изменился при чтении."));
+    }
+    Ok((
+        Candidate {
+            path: path.into(),
+            root: root.into(),
+            identity,
+            parent,
+            size: opened.len(),
+            modified: opened.modified()?,
+            rule: "manual-personal@1".into(),
+            browser: None,
+        },
+        personal,
+    ))
 }
 
 pub(crate) fn same_parent(candidate: &Candidate) -> bool {
@@ -549,6 +555,7 @@ pub fn is_excluded(path: &Path, exclusions: &[PathBuf]) -> bool {
 mod tests {
     use super::*;
     use std::fs::{File, FileTimes};
+    use std::time::UNIX_EPOCH;
 
     fn write_age(path: &Path, bytes: &[u8], days: u64) {
         fs::write(path, bytes).unwrap();
@@ -604,7 +611,7 @@ mod tests {
     }
 
     #[test]
-    fn classification_prioritizes_protection_and_checks_cache_format_and_age() {
+    fn classification_checks_cache_format_and_protects_personal_files() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let cache = cache_entry();
@@ -636,12 +643,8 @@ mod tests {
         );
         assert_eq!(report.rows.len(), 10, "{report:?}");
         assert_eq!(status(&report, "0000000000000010_0"), Status::Cache);
-        for skipped in [
-            "0000000000000011_0",
-            "0000000000000012_0",
-            "0000000000000013_0",
-            "данные.tmp",
-        ] {
+        assert_eq!(status(&report, "0000000000000011_0"), Status::Cache);
+        for skipped in ["0000000000000012_0", "0000000000000013_0", "данные.tmp"] {
             assert_eq!(status(&report, skipped), Status::Skipped);
         }
         for protected in [
@@ -659,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn firefox_cache_requires_matching_key_and_old_unpinned_metadata() {
+    fn firefox_cache_requires_matching_key_and_unpinned_metadata_at_any_age() {
         use sha1::{Digest as _, Sha1};
 
         let dir = tempfile::tempdir().unwrap();
@@ -670,8 +673,8 @@ mod tests {
             .as_secs() as u32;
         for (key, fetch, modified, flags, version, corrupt_name, expected) in [
             ("normal", 1, 1, 0, 3, false, Status::Cache),
-            ("recent-fetch", now, 1, 0, 3, false, Status::Skipped),
-            ("recent-modify", 1, now, 0, 3, false, Status::Skipped),
+            ("recent-fetch", now, 1, 0, 3, false, Status::Cache),
+            ("recent-modify", 1, now, 0, 3, false, Status::Cache),
             ("pinned", 1, 1, 1, 3, false, Status::Skipped),
             ("unknown-version", 1, 1, 0, 4, false, Status::Skipped),
             ("wrong-key", 1, 1, 0, 3, true, Status::Skipped),
@@ -694,7 +697,7 @@ mod tests {
             data.extend(key.as_bytes());
             data.push(0);
             data.extend(payload.to_be_bytes());
-            write_age(&root.join(&name), &data, 42);
+            write_age(&root.join(&name), &data, 0);
             let report = review(root, SourceKind::Firefox, &[], &AtomicBool::new(false));
             assert_eq!(status(&report, &name), expected, "{key}: {report:?}");
         }

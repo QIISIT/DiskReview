@@ -83,3 +83,27 @@ pub fn identity(_: &File, metadata: &Metadata) -> io::Result<Identity> {
         links: metadata.nlink(),
     })
 }
+
+pub fn process_names() -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir("/proc")?.flatten() {
+        if !entry
+            .file_name()
+            .as_encoded_bytes()
+            .iter()
+            .all(u8::is_ascii_digit)
+        {
+            continue;
+        }
+        let path = entry.path();
+        if let Ok(name) = fs::read_to_string(path.join("comm")) {
+            names.push(name.trim().to_owned());
+        }
+        if let Ok(executable) = fs::read_link(path.join("exe"))
+            && let Some(name) = executable.file_name().and_then(|name| name.to_str())
+        {
+            names.push(name.strip_suffix(" (deleted)").unwrap_or(name).to_owned());
+        }
+    }
+    Ok(names)
+}
