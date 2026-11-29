@@ -4,9 +4,9 @@ use diskreview_core::{
     maintenance::{self, Action, Component, Mode, Service},
     operations::{self, Batch, Outcome},
     scan::{self, Candidate, Depth, Report, Row, Status},
-    state::State,
+    state::{Appearance, State},
 };
-use slint::{ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -56,14 +56,16 @@ pub fn connect(window: &AppWindow) {
         let light = state.light()?;
         let retry = state.retry_msi()?;
         let exclusions = state.exclusions()?;
-        Ok((state, light, retry, exclusions))
+        let appearance = state.appearance()?;
+        Ok((state, light, retry, exclusions, appearance))
     });
     match preferences {
-        Ok((state, light, retry, exclusions)) => {
+        Ok((state, light, retry, exclusions, appearance)) => {
             controller.state = Some(state);
             controller.exclusions = exclusions;
             window.set_light(light);
             window.set_retry_msi(retry);
+            show_appearance(window, appearance);
         }
         Err(error) => window.set_status(format!("Настройки недоступны: {error}").into()),
     }
@@ -139,6 +141,28 @@ pub fn connect(window: &AppWindow) {
                 window.set_status(format!("Тема не сохранена: {error}").into());
             }
         }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_appearance_requested(move |accent, background, dim| {
+        weak.upgrade().is_some_and(|window| {
+            app.borrow().save_appearance(
+                &window,
+                Appearance {
+                    accent: Some(rgb(accent)),
+                    background: Some(rgb(background)),
+                    dim,
+                },
+            )
+        })
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_reset_appearance(move || {
+        weak.upgrade()
+            .is_some_and(|window| app.borrow().save_appearance(&window, Appearance::default()))
     });
 
     let app = shared.clone();
@@ -541,6 +565,20 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
 }
 
 impl Controller {
+    fn save_appearance(&self, window: &AppWindow, appearance: Appearance) -> bool {
+        let Some(state) = &self.state else {
+            window.set_status("Хранилище оформления недоступно.".into());
+            return false;
+        };
+        if let Err(error) = state.set_appearance(appearance) {
+            window.set_status(format!("Оформление не сохранено. {error}").into());
+            return false;
+        }
+        show_appearance(window, appearance);
+        window.set_status("Оформление сохранено.".into());
+        true
+    }
+
     fn start(&mut self, window: &AppWindow, depth: Depth) {
         if self.job.is_some() || !window.get_native_profile() {
             return;
@@ -1277,6 +1315,23 @@ impl Controller {
         window.set_can_unprotect(self.state.is_some() && self.exact_exclusion(&row.path).is_some());
         window.set_can_trash_personal(self.can_trash_personal(row));
     }
+}
+
+fn rgb(color: Color) -> [u8; 3] {
+    let components = color.to_argb_u8();
+    [components.red, components.green, components.blue]
+}
+
+fn show_appearance(window: &AppWindow, appearance: Appearance) {
+    if let Some([red, green, blue]) = appearance.accent {
+        window.set_accent_choice(Color::from_rgb_u8(red, green, blue));
+    }
+    if let Some([red, green, blue]) = appearance.background {
+        window.set_background_choice(Color::from_rgb_u8(red, green, blue));
+    }
+    window.set_custom_accent(appearance.accent.is_some());
+    window.set_custom_background(appearance.background.is_some());
+    window.set_dim_background(appearance.dim);
 }
 
 fn kind_id(status: Status) -> i32 {

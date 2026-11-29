@@ -16,6 +16,25 @@ pub struct JournalEntry {
     pub message: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Appearance {
+    pub accent: Option<[u8; 3]>,
+    pub background: Option<[u8; 3]>,
+    pub dim: bool,
+}
+
+fn encode_color(color: Option<[u8; 3]>) -> String {
+    color.map_or_else(|| "-".into(), |[r, g, b]| format!("{r:02x}{g:02x}{b:02x}"))
+}
+
+fn decode_color(text: &str) -> Option<[u8; 3]> {
+    if text.len() != 6 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes = u32::from_str_radix(text, 16).ok()?.to_be_bytes();
+    Some([bytes[1], bytes[2], bytes[3]])
+}
+
 pub struct State {
     db: Connection,
     lock_path: PathBuf,
@@ -169,6 +188,26 @@ impl State {
         self.set_preference("theme", Some(if light { "light" } else { "dark" }))
     }
 
+    pub fn appearance(&self) -> Result<Appearance> {
+        let value = self.preference("appearance")?.unwrap_or_default();
+        let mut parts = value.split(',');
+        Ok(Appearance {
+            accent: parts.next().and_then(decode_color),
+            background: parts.next().and_then(decode_color),
+            dim: parts.next() == Some("1"),
+        })
+    }
+
+    pub fn set_appearance(&self, appearance: Appearance) -> Result<()> {
+        let value = format!(
+            "{},{},{}",
+            encode_color(appearance.accent),
+            encode_color(appearance.background),
+            u8::from(appearance.dim)
+        );
+        self.set_preference("appearance", Some(&value))
+    }
+
     pub fn retry_msi(&self) -> Result<bool> {
         Ok(self.preference("retry_msi")?.as_deref() != Some("0"))
     }
@@ -207,6 +246,29 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_survives_restart_and_resets_to_theme_colors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("review.sqlite3");
+        let settings = Appearance {
+            accent: Some([0, 132, 255]),
+            background: Some([245, 222, 199]),
+            dim: true,
+        };
+        let state = State::open_at(&path).unwrap();
+        assert_eq!(state.appearance().unwrap(), Appearance::default());
+        state.set_light(true).unwrap();
+        state.set_appearance(settings).unwrap();
+        drop(state);
+
+        let reopened = State::open_at(&path).unwrap();
+        assert_eq!(reopened.appearance().unwrap(), settings);
+        assert!(reopened.light().unwrap());
+        reopened.set_appearance(Appearance::default()).unwrap();
+        assert_eq!(reopened.appearance().unwrap(), Appearance::default());
+        assert!(decode_color("???xxx").is_none());
+    }
 
     #[test]
     fn concurrent_exclusions_wait_until_cleanup_releases_the_profile() {

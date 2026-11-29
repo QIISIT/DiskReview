@@ -1,5 +1,6 @@
 import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
+import { ThemeSettings } from "theme.slint";
 import { ChartRow, ConfirmAction, InventoryView, ServiceRow, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
 export { ChartRow, ServiceRow, SystemRow }
 
@@ -55,7 +56,7 @@ component ResultLine inherits Rectangle {
         }
         Text {
             text: root.entry.status;
-            color: root.entry.kind == 1 ? Colors.accent : root.entry.kind == 2 ? Colors.protected : Colors.mute;
+            color: root.entry.kind == 1 ? Colors.accent-ink : root.entry.kind == 2 ? Colors.protected : Colors.mute;
             font-size: 12px;
             horizontal-stretch: 0;
             vertical-alignment: center;
@@ -147,6 +148,12 @@ export component AppWindow inherits Window {
     default-font-size: 14px;
 
     in-out property <bool> light <=> Colors.light;
+    in-out property <bool> custom-accent <=> Colors.custom-accent;
+    in-out property <bool> custom-background <=> Colors.custom-background;
+    in-out property <color> accent-choice <=> Colors.accent-choice;
+    in-out property <color> background-choice <=> Colors.background-choice;
+    in-out property <bool> dim-background <=> Colors.dim;
+    out property <bool> light-surface: Colors.light-surface;
     in-out property <int> section: 0;
     in-out property <string> query;
     in-out property <int> filter: 0;
@@ -219,6 +226,8 @@ export component AppWindow inherits Window {
     callback inventory_requested();
     callback stop_requested();
     callback theme_requested(bool);
+    callback appearance_requested(color, color, bool) -> bool;
+    callback reset_appearance() -> bool;
     callback filters_changed();
     callback section_requested(int);
     callback page_requested(int);
@@ -231,8 +240,8 @@ export component AppWindow inherits Window {
     callback add_exclusion(string) -> bool;
     callback remove_exclusion(string);
 
-    changed light => { Palette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
-    init => { Palette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
+    changed light-surface => { Palette.color-scheme = self.light-surface ? ColorScheme.light : ColorScheme.dark; }
+    init => { Palette.color-scheme = self.light-surface ? ColorScheme.light : ColorScheme.dark; }
 
     HorizontalLayout {
         Sidebar {
@@ -261,7 +270,7 @@ export component AppWindow inherits Window {
                         text: root.section == 0 ? "Состояние диска" :
                             root.section == 1 ? "Очистка файлов" :
                             root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? "Настройки" :
+                            root.section == 3 ? (root.settings-tab == 5 ? "Оформление" : "Настройки") :
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
@@ -272,6 +281,10 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                         overflow: elide;
+                    }
+                    if root.section == 3 && !root.busy : Action {
+                        label: root.settings-tab == 5 ? "К настройкам" : "Оформление";
+                        clicked => { root.settings_requested(root.settings-tab == 5 ? 0 : 5); }
                     }
                     if root.section == 6 || root.section == 7 || root.busy : Action {
                         label: root.busy ? "Остановить" : "Обновить";
@@ -328,7 +341,7 @@ export component AppWindow inherits Window {
                     if root.has-report : HorizontalLayout {
                         spacing: 10px;
                         Metric { caption: "Проверено записей"; value: root.scanned; }
-                        Metric { caption: "Объём распознанного кэша"; value: root.cache-size; emphasis: Colors.accent; }
+                        Metric { caption: "Объём распознанного кэша"; value: root.cache-size; emphasis: Colors.accent-ink; }
                         Metric { caption: "Защищено файлов"; value: root.protected-count; emphasis: Colors.protected; }
                     }
                     if root.has-report : HorizontalLayout {
@@ -425,7 +438,7 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: root.detail-status;
                                             font-weight: 650;
-                                            color: root.detail-kind == 1 ? Colors.accent : root.detail-kind == 2 ? Colors.protected : Colors.mute;
+                                            color: root.detail-kind == 1 ? Colors.accent-ink : root.detail-kind == 2 ? Colors.protected : Colors.mute;
                                             wrap: word-wrap;
                                         }
                                         Text { text: root.detail-reason; color: Colors.ink; wrap: word-wrap; }
@@ -484,7 +497,7 @@ export component AppWindow inherits Window {
                 if root.section == 5 : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 12px;
-                    Text { text: root.plan-size; color: Colors.accent; font-size: 19px; font-weight: 700; wrap: word-wrap; }
+                    Text { text: root.plan-size; color: Colors.accent-ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
                     Text {
                         text: "После подтверждения выбранные файлы будут переданы в системную корзину. Место освободится после её очистки.";
                         color: Colors.mute; wrap: word-wrap;
@@ -527,7 +540,16 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.section == 3 && root.native-windows : VerticalLayout {
+                if root.section == 3 && root.settings-tab == 5 : ThemeSettings {
+                    vertical-stretch: 1;
+                    current-accent: Colors.accent;
+                    current-background: Colors.background-base;
+                    dim-background: root.dim-background;
+                    apply(accent, background, dim) => { return root.appearance_requested(accent, background, dim); }
+                    reset => { return root.reset_appearance(); }
+                }
+
+                if root.section == 3 && root.settings-tab != 5 && root.native-windows : VerticalLayout {
                     spacing: 1px;
                     HorizontalLayout {
                         spacing: 3px;
@@ -542,7 +564,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { height: 1px; background: Colors.line; }
                 }
-                if root.section == 3 && (root.settings-tab == 0 || !root.native-windows) : VerticalLayout {
+                if root.section == 3 && root.settings-tab != 5 && (root.settings-tab == 0 || !root.native-windows) : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 12px;
                     Text { text: "Защита файлов"; font-size: 17px; font-weight: 650; color: Colors.ink; }
@@ -578,7 +600,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.section == 3 && root.native-windows && root.settings-tab > 0 : WindowsSettings {
+                if root.section == 3 && root.native-windows && root.settings-tab > 0 && root.settings-tab < 5 : WindowsSettings {
                     vertical-stretch: 1;
                     tab: root.settings-tab; busy: root.busy; retry <=> root.retry-msi;
                     services: root.services;
@@ -729,7 +751,7 @@ export component AppWindow inherits Window {
                         label: "Запросить права администратора";
                         primary: true;
                         enabled: !root.busy;
-                        clicked => { operation_popup.close(); root.operation_retry(); }
+                        clicked => { root.operation_retry(); operation_popup.close(); }
                     }
                 }
             }
