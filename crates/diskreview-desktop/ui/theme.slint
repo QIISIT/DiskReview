@@ -1,0 +1,240 @@
+import { ComboBox, SpinBox } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+
+component Channel inherits HorizontalLayout {
+    in property <string> caption;
+    in-out property <int> value <=> field.value;
+    callback edited(int);
+    spacing: 8px;
+    Text { text: root.caption; width: 22px; color: Colors.ink; vertical-alignment: center; }
+    field := SpinBox {
+        minimum: 0;
+        maximum: 255;
+        accessible-label: root.caption;
+        edited(value) => { root.edited(value); }
+    }
+}
+
+component Swatch inherits Rectangle {
+    in property <color> shade;
+    in property <bool> active;
+    callback picked();
+
+    width: 30px;
+    height: 26px;
+    border-radius: 4px;
+    border-width: active || focus.has-focus ? 2px : 1px;
+    border-color: active || focus.has-focus ? Colors.foreground(shade) : Colors.line;
+    background: shade;
+    forward-focus: focus;
+    accessible-role: button;
+    accessible-label: "RGB " + shade.red + ", " + shade.green + ", " + shade.blue;
+    accessible-action-default => { root.picked(); }
+    TouchArea { mouse-cursor: pointer; clicked => { focus.focus(); root.picked(); } }
+    focus := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" { root.picked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+component ColorPicker inherits HorizontalLayout {
+    in property <color> shade;
+    callback picked(color);
+    private property <float> hue: shade.to-hsv().hue;
+    private property <float> saturation: shade.to-hsv().saturation;
+    private property <float> value: shade.to-hsv().value;
+
+    changed shade => {
+        if self.saturation > 0 && self.value > 0 { self.hue = self.shade.to-hsv().hue; }
+        red.value = self.shade.red;
+        green.value = self.shade.green;
+        blue.value = self.shade.blue;
+    }
+
+    public function pick-saturation-value(x-ratio: float, y-ratio: float) {
+        let saturation = max(0, min(1, x-ratio));
+        let value = max(0, min(1, 1 - y-ratio));
+        self.picked(hsv(self.hue, saturation, value));
+    }
+
+    public function pick-hue(y-ratio: float) {
+        self.hue = max(0, min(0.9999, y-ratio)) * 360;
+        self.picked(hsv(self.hue, self.saturation, self.value));
+    }
+
+    spacing: 9px;
+    height: 156px;
+    Rectangle {
+        horizontal-stretch: 1;
+        border-radius: 6px;
+        clip: true;
+        background: hsv(root.hue, 1, 1);
+        Rectangle { background: @linear-gradient(90deg, #ffffffff 0%, #ffffff00 100%); }
+        Rectangle { background: @linear-gradient(180deg, #00000000 0%, #000000ff 100%); }
+        Rectangle {
+            width: 12px;
+            height: 12px;
+            x: (parent.width - self.width) * root.saturation;
+            y: (parent.height - self.height) * (1 - root.value);
+            border-radius: 6px;
+            border-width: 2px;
+            border-color: #fff;
+            background: root.shade;
+            Rectangle { x: 2px; y: 2px; width: 8px; height: 8px; border-radius: 4px; border-width: 1px; border-color: #141414; }
+        }
+        TouchArea {
+            mouse-cursor: crosshair;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.pick-saturation-value(self.mouse-x / self.width, self.mouse-y / self.height);
+                }
+            }
+            moved => {
+                if self.pressed { root.pick-saturation-value(self.mouse-x / self.width, self.mouse-y / self.height); }
+            }
+        }
+    }
+    Rectangle {
+        width: 26px;
+        border-radius: 5px;
+        clip: true;
+        background: @linear-gradient(180deg, #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%, #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%);
+        Rectangle {
+            x: 0px;
+            width: parent.width;
+            height: 6px;
+            y: (parent.height - self.height) * root.hue / 360;
+            border-width: 1px;
+            border-color: #141414;
+            background: #fff;
+        }
+        TouchArea {
+            mouse-cursor: crosshair;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                    root.pick-hue(self.mouse-y / self.height);
+                }
+            }
+            moved => { if self.pressed { root.pick-hue(self.mouse-y / self.height); } }
+        }
+    }
+
+    VerticalLayout {
+        min-width: 155px;
+        preferred-width: 176px;
+        max-width: 190px;
+        spacing: 7px;
+        Text { text: "RGB"; color: Colors.ink; font-weight: 650; }
+        red := Channel {
+            caption: "R"; value: root.shade.red;
+            edited(value) => { root.picked(rgb(value, green.value, blue.value)); }
+        }
+        green := Channel {
+            caption: "G"; value: root.shade.green;
+            edited(value) => { root.picked(rgb(red.value, value, blue.value)); }
+        }
+        blue := Channel {
+            caption: "B"; value: root.shade.blue;
+            edited(value) => { root.picked(rgb(red.value, green.value, value)); }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+export component ThemeSettings inherits VerticalLayout {
+    in property <color> current-accent;
+    in property <color> current-background;
+    in property <bool> dim-background;
+    callback apply(color, color, bool) -> bool;
+    callback reset() -> bool;
+
+    private property <bool> edit-background;
+    private property <color> draft-accent: current-accent;
+    private property <color> draft-background: current-background;
+    private property <color> selected: edit-background ? draft-background : draft-accent;
+    private property <color> preview-background: Colors.adjusted-background(draft-background, mode.current-index == 1);
+
+    function select(shade: color) {
+        if self.edit-background { self.draft-background = shade; }
+        else { self.draft-accent = shade; }
+    }
+
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        Action {
+            label: "Основной цвет";
+            active: !root.edit-background;
+            clicked => { root.edit-background = false; }
+        }
+        Action {
+            label: "Фон";
+            active: root.edit-background;
+            clicked => { root.edit-background = true; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        mode := ComboBox {
+            horizontal-stretch: 0;
+            accessible-label: "Режим фона";
+            model: ["Обычный", "Затемнённый"];
+            current-index: root.dim-background ? 1 : 0;
+        }
+    }
+    ColorPicker { shade: root.selected; picked(shade) => { root.select(shade); } }
+    HorizontalLayout {
+        spacing: 7px;
+        for shade in [#c4f685, #69c6f3, #8497f7, #c18bf3, #f1729b, #f5b26b, #151714, #f7f8f4] : Swatch {
+            shade: shade;
+            active: root.selected == shade;
+            picked => { root.select(shade); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Rectangle {
+        height: 55px;
+        border-width: 1px;
+        border-color: Colors.line;
+        border-radius: 8px;
+        background: root.preview-background;
+        HorizontalLayout {
+            padding: 10px;
+            spacing: 12px;
+            Text {
+                text: "Предпросмотр";
+                color: Colors.foreground(root.preview-background);
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 104px;
+                height: 35px;
+                background: root.draft-accent;
+                border-radius: 6px;
+                Text { text: "Акцент"; color: Colors.foreground(root.draft-accent); horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Action {
+            label: "Сбросить цвета";
+            clicked => {
+                if root.reset() {
+                    root.draft-accent = root.current-accent;
+                    root.draft-background = root.current-background;
+                    mode.current-index = root.dim-background ? 1 : 0;
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Action {
+            label: "Применить";
+            primary: true;
+            clicked => { root.apply(root.draft-accent, root.draft-background, mode.current-index == 1); }
+        }
+    }
+    Rectangle { vertical-stretch: 1; }
+}
