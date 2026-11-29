@@ -1,6 +1,7 @@
 import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
 import { ThemeSettings } from "theme.slint";
+import { UpdateSettings } from "update.slint";
 import { ChartRow, ConfirmAction, InventoryView, ServiceRow, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
 export { ChartRow, ServiceRow, SystemRow }
 
@@ -197,6 +198,16 @@ export component AppWindow inherits Window {
     in property <[string]> component-names;
     in property <[string]> component-effects;
     in-out property <int> settings-tab;
+    in-out property <bool> update-auto;
+    in property <bool> update-auto-available;
+    in property <bool> update-busy;
+    in property <bool> update-installable;
+    in property <string> update-version;
+    in property <string> update-status;
+    callback update_check();
+    callback update_install();
+    callback update_auto_changed(bool);
+    callback update_closing();
     in-out property <bool> retry-msi;
     in property <string> confirm-title;
     in property <string> confirm-detail;
@@ -270,7 +281,7 @@ export component AppWindow inherits Window {
                         text: root.section == 0 ? "Состояние диска" :
                             root.section == 1 ? "Очистка файлов" :
                             root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? (root.settings-tab == 5 ? "Оформление" : "Настройки") :
+                            root.section == 3 ? (root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : "Настройки") :
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
@@ -282,9 +293,17 @@ export component AppWindow inherits Window {
                         vertical-alignment: center;
                         overflow: elide;
                     }
-                    if root.section == 3 && !root.busy : Action {
-                        label: root.settings-tab == 5 ? "К настройкам" : "Оформление";
-                        clicked => { root.settings_requested(root.settings-tab == 5 ? 0 : 5); }
+                    if root.section == 3 && !root.busy && root.settings-tab >= 5 : Action {
+                        label: "К настройкам";
+                        clicked => { root.settings_requested(0); }
+                    }
+                    if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
+                        label: "Обновления";
+                        clicked => { root.settings_requested(6); }
+                    }
+                    if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
+                        label: "Оформление";
+                        clicked => { root.settings_requested(5); }
                     }
                     if root.section == 6 || root.section == 7 || root.busy : Action {
                         label: root.busy ? "Остановить" : "Обновить";
@@ -540,6 +559,19 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.section == 3 && root.settings-tab == 6 : UpdateSettings {
+                    vertical-stretch: 1;
+                    version: root.update-version;
+                    status: root.update-status;
+                    auto <=> root.update-auto;
+                    auto-available: root.update-auto-available;
+                    checking: root.update-busy;
+                    installable: root.update-installable && !root.busy;
+                    check => { root.update_check(); }
+                    install => { root.update_install(); }
+                    toggle(value) => { root.update_auto_changed(value); }
+                }
+
                 if root.section == 3 && root.settings-tab == 5 : ThemeSettings {
                     vertical-stretch: 1;
                     current-accent: Colors.accent;
@@ -549,7 +581,7 @@ export component AppWindow inherits Window {
                     reset => { return root.reset_appearance(); }
                 }
 
-                if root.section == 3 && root.settings-tab != 5 && root.native-windows : VerticalLayout {
+                if root.section == 3 && root.settings-tab < 5 && root.native-windows : VerticalLayout {
                     spacing: 1px;
                     HorizontalLayout {
                         spacing: 3px;
@@ -564,7 +596,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { height: 1px; background: Colors.line; }
                 }
-                if root.section == 3 && root.settings-tab != 5 && (root.settings-tab == 0 || !root.native-windows) : VerticalLayout {
+                if root.section == 3 && root.settings-tab < 5 && (root.settings-tab == 0 || !root.native-windows) : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 12px;
                     Text { text: "Защита файлов"; font-size: 17px; font-weight: 650; color: Colors.ink; }

@@ -4,6 +4,8 @@
 )]
 
 mod controller;
+mod update;
+mod update_ui;
 
 use diskreview_core::{scan, state::State};
 use slint::ComponentHandle as _;
@@ -20,13 +22,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         [] => {
             let app = AppWindow::new()?;
             controller::connect(&app);
+            let handoff = update_ui::connect(&app);
             app.run()?;
+            if let Some((prepared, restart)) = handoff.borrow_mut().take() {
+                update::finish(prepared, restart);
+            }
         }
         [flag] if flag == "--help" => {
             println!(
-                "DiskReview\n  diskreview\n  diskreview --licenses\n  diskreview --scan-json [--folder АБСОЛЮТНЫЙ_ПУТЬ]"
+                "DiskReview\n  diskreview\n  diskreview --version\n  diskreview --licenses\n  diskreview --scan-json [--folder АБСОЛЮТНЫЙ_ПУТЬ]"
             );
         }
+        [flag] if flag == "--version" => println!("{}", update::CURRENT),
         [flag] if flag == "--licenses" => {
             println!("{}", include_str!("../../../LICENSE"));
             print!("{}", include_str!("../ui/icons/LICENSE-Lucide.txt"));

@@ -180,6 +180,14 @@ impl State {
         Ok(())
     }
 
+    pub fn auto_update(&self) -> Result<bool> {
+        Ok(self.preference("auto_update")?.as_deref() == Some("true"))
+    }
+
+    pub fn set_auto_update(&self, enabled: bool) -> Result<()> {
+        self.set_preference("auto_update", enabled.then_some("true"))
+    }
+
     pub fn light(&self) -> Result<bool> {
         Ok(self.preference("theme")?.as_deref() == Some("light"))
     }

@@ -1,0 +1,63 @@
+import { CheckBox } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+
+export component UpdateSettings inherits VerticalLayout {
+    in property <string> version;
+    in property <string> status;
+    in-out property <bool> auto;
+    in property <bool> auto-available;
+    in property <bool> checking;
+    in property <bool> installable;
+    callback check();
+    callback install();
+    callback toggle(bool);
+
+    spacing: 16px;
+    VerticalLayout {
+        spacing: 5px;
+        Text {
+            text: "DiskReview " + root.version;
+            color: Colors.ink;
+            font-size: 20px;
+            font-weight: 650;
+        }
+        Text {
+            text: "Источник обновлений · GitHub Releases / QIISIT/DiskReview";
+            color: Colors.mute;
+            wrap: word-wrap;
+        }
+    }
+    CheckBox {
+        text: "Устанавливать обновления при закрытии";
+        checked <=> root.auto;
+        enabled: root.auto-available;
+        toggled => { root.toggle(self.checked); }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Action {
+            label: "Проверить сейчас";
+            enabled: !root.checking;
+            primary: !root.installable;
+            clicked => { root.check(); }
+        }
+        Action {
+            label: "Установить и перезапустить";
+            enabled: root.installable && !root.checking;
+            primary: root.installable;
+            clicked => { root.install(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Rectangle {
+        background: Colors.panel;
+        border-color: Colors.line;
+        border-width: 1px;
+        border-radius: 8px;
+        VerticalLayout {
+            padding: 14px;
+            Text { text: root.status; color: Colors.ink; wrap: word-wrap; }
+        }
+    }
+    Rectangle { vertical-stretch: 1; }
+}

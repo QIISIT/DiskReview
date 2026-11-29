@@ -49,6 +49,9 @@ jobs:
         run: |
           tar -xzf dist/DiskReview-*-Linux-x64-portable.tar.gz -C "$RUNNER_TEMP"
           python3 tests/review.py "$RUNNER_TEMP/DiskReview/start.sh"
+          curl -fsSL https://github.com/QIISIT/DiskReview/releases/download/v0.1.1/DiskReview-0.1.1-Linux-x64-portable.tar.gz -o "$RUNNER_TEMP/previous.tar.gz"
+          echo "d2f9a9850eea098a17de1b9b298c434a6cfaec84853b443efbb2ae0074f5da57  $RUNNER_TEMP/previous.tar.gz" | sha256sum -c -
+          python3 tests/upgrade.py "$RUNNER_TEMP/previous.tar.gz" dist/DiskReview-*-Linux-x64-portable.tar.gz
       - name: Verify the Windows portable and installer packages
         if: runner.os == 'Windows'
         shell: pwsh
@@ -56,12 +59,45 @@ jobs:
           $portable = Get-ChildItem dist/DiskReview-*-Windows-x64-portable.zip | Select-Object -First 1
           $setup = Get-ChildItem dist/DiskReview-*-Windows-x64-Setup.exe | Select-Object -First 1
           $archive = Join-Path $env:RUNNER_TEMP "DiskReview-portable"
-          $installed = Join-Path $env:RUNNER_TEMP "DiskReview-installed"
+          $installed = Join-Path $env:RUNNER_TEMP "DiskReview installed"
           Expand-Archive -LiteralPath $portable.FullName -DestinationPath $archive
           python tests/review.py "$archive/DiskReview/DiskReview.exe"
           if ($LASTEXITCODE -ne 0) { throw "Portable checks failed" }
-          $installer = Start-Process $setup.FullName -ArgumentList "/S", "/D=$installed" -Wait -PassThru
-          if ($installer.ExitCode -ne 0) { throw "Setup failed" }
+
+          $previous = Join-Path $env:RUNNER_TEMP "DiskReview-old.exe"
+          Invoke-WebRequest https://github.com/QIISIT/DiskReview/releases/download/v0.1.1/DiskReview-0.1.1-Windows-x64-Setup.exe -OutFile $previous
+          if ((Get-FileHash $previous).Hash -ne "1fd7643e51a18f3ad8accb2bbff4b112a07df55061fd5ca6cf77d1b3736068a9") { throw "Invalid fixture" }
+          $installer = Start-Process $previous -ArgumentList "/S /D=$installed" -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Setup fixture failed" }
+          Set-Content "$installed/user.txt" "preserve"
+          $expected = (Get-FileHash "$archive/DiskReview/DiskReview.exe").Hash
+
+          function Invoke-Upgrade($exe, $payload, $kind) {
+            $stage = Join-Path $env:RUNNER_TEMP ("diskreview-update-" + [guid]::NewGuid())
+            New-Item -ItemType Directory $stage | Out-Null
+            $env:DISKREVIEW_UPDATE_EXE = $exe
+            $env:DISKREVIEW_UPDATE_PACKAGE = Join-Path $stage "payload.exe"
+            Copy-Item -LiteralPath $payload -Destination $env:DISKREVIEW_UPDATE_PACKAGE
+            $env:DISKREVIEW_UPDATE_HASH = (Get-FileHash $payload).Hash
+            $env:DISKREVIEW_UPDATE_ORIGINAL = (Get-FileHash $exe).Hash
+            $env:DISKREVIEW_UPDATE_PID = "2147483647"
+            $env:DISKREVIEW_UPDATE_RESTART = "0"
+            $env:DISKREVIEW_UPDATE_KIND = $kind
+            & ./crates/diskreview-desktop/src/update/apply.ps1
+          }
+
+          Copy-Item -LiteralPath "$installed/DiskReview.exe" "$env:RUNNER_TEMP/old-app.exe"
+          Invoke-Upgrade "$installed/DiskReview.exe" $setup.FullName setup
+          if ((Get-FileHash "$installed/DiskReview.exe").Hash -ne $expected) { throw "Setup did not replace the old binary" }
+          if ((Get-Content "$installed/user.txt") -ne "preserve") { throw "Upgrade removed user data" }
+          if ((Get-Content "$installed/.diskreview-update-result") -ne "ok") { throw "No update result" }
+
+          $portableExe = "$archive/DiskReview/DiskReview.exe"
+          $updatedExe = "$env:RUNNER_TEMP/new-app.exe"
+          Copy-Item -LiteralPath $portableExe $updatedExe
+          Copy-Item -LiteralPath "$env:RUNNER_TEMP/old-app.exe" $portableExe
+          Invoke-Upgrade $portableExe $updatedExe portable
+          if ((Get-FileHash $portableExe).Hash -ne $expected) { throw "Portable upgrade failed" }
           python tests/review.py "$installed/DiskReview.exe"
           if ($LASTEXITCODE -ne 0) { throw "Installed checks failed" }
           $remove = Start-Process "$installed/Uninstall.exe" -ArgumentList "/S" -Wait -PassThru

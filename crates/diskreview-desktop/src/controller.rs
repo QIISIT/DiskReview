@@ -342,11 +342,12 @@ pub fn connect(window: &AppWindow) {
 
     let weak = window.as_weak();
     window.window().on_close_requested(move || {
-        if let Some(window) = weak.upgrade()
-            && window.get_busy()
-        {
-            window.invoke_stop_requested();
-            return slint::CloseRequestResponse::KeepWindowShown;
+        if let Some(window) = weak.upgrade() {
+            if window.get_busy() {
+                window.invoke_stop_requested();
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
+            window.invoke_update_closing();
         }
         slint::CloseRequestResponse::HideWindow
     });

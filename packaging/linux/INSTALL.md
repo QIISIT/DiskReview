@@ -7,7 +7,7 @@
 Автоматическая установка одинакова для всех трёх систем. В папке со скачанным архивом выполните:
 
 ~~~sh
-tar -xzf DiskReview-0.1.1-Linux-x64-portable.tar.gz
+tar -xzf DiskReview-0.1.2-Linux-x64-portable.tar.gz
 cd DiskReview
 ./install.sh
 ~~~
@@ -20,8 +20,8 @@ cd DiskReview
 
 ~~~sh
 sudo apt-get update
-sudo apt-get install --no-install-recommends libfontconfig1 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libwayland-client0 libwayland-cursor0 libglib2.0-bin gvfs xdg-utils
-tar -xzf DiskReview-0.1.1-Linux-x64-portable.tar.gz
+sudo apt-get install --no-install-recommends libfontconfig1 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libwayland-client0 libwayland-cursor0 curl libglib2.0-bin gvfs xdg-utils
+tar -xzf DiskReview-0.1.2-Linux-x64-portable.tar.gz
 cd DiskReview
 ./install.sh --no-deps
 ~~~
@@ -32,8 +32,8 @@ cd DiskReview
 
 ~~~sh
 sudo apt-get update
-sudo apt-get install --no-install-recommends libfontconfig1 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libwayland-client0 libwayland-cursor0 libglib2.0-bin gvfs xdg-utils
-tar -xzf DiskReview-0.1.1-Linux-x64-portable.tar.gz
+sudo apt-get install --no-install-recommends libfontconfig1 libx11-6 libxcb1 libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libwayland-client0 libwayland-cursor0 curl libglib2.0-bin gvfs xdg-utils
+tar -xzf DiskReview-0.1.2-Linux-x64-portable.tar.gz
 cd DiskReview
 ./install.sh --no-deps
 ~~~
@@ -43,8 +43,8 @@ cd DiskReview
 Ручная установка системных пакетов и программы на актуальной системе:
 
 ~~~sh
-sudo pacman -S --needed fontconfig libx11 libxcb libxkbcommon libxkbcommon-x11 libxcursor libxi libxrandr wayland glib2 gvfs xdg-utils
-tar -xzf DiskReview-0.1.1-Linux-x64-portable.tar.gz
+sudo pacman -S --needed fontconfig libx11 libxcb libxkbcommon libxkbcommon-x11 libxcursor libxi libxrandr wayland curl glib2 gvfs xdg-utils
+tar -xzf DiskReview-0.1.2-Linux-x64-portable.tar.gz
 cd DiskReview
 ./install.sh --no-deps
 ~~~
@@ -54,10 +54,10 @@ cd DiskReview
 Файл контрольной суммы скачивается вместе с архивом. Выполните проверку из той же папки:
 
 ~~~sh
-sha256sum -c DiskReview-0.1.1-Linux-x64-portable.tar.gz.sha256
+sha256sum -c DiskReview-0.1.2-Linux-x64-portable.tar.gz.sha256
 ~~~
 
-Для обновления распакуйте новый архив и запустите его установщик. Для удаления программы используйте команду:
+Для обновления распакуйте новый архив и запустите его установщик поверх текущей версии. В DiskReview также доступен раздел «Настройки → Обновления» с проверкой GitHub Releases. Для удаления программы используйте команду:
 
 ~~~sh
 "${XDG_DATA_HOME:-$HOME/.local/share}/DiskReview/uninstall.sh"
