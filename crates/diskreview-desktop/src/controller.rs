@@ -1986,12 +1986,10 @@ fn kind_id(status: Status) -> i32 {
 }
 
 fn file_status(row: &Row, status: Status) -> &'static str {
-    if status == Status::Cache
-        && matches!(row.category, Category::Temporary | Category::CrashReports)
-    {
-        "Можно перенести"
-    } else {
-        status.label()
+    match (status, row.category) {
+        (Status::Cache, Category::Custom) => "Совпадает с маской",
+        (Status::Cache, Category::Temporary | Category::CrashReports) => "Можно перенести",
+        _ => status.label(),
     }
 }
 
