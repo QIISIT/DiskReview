@@ -43,6 +43,32 @@ jobs:
       - name: Package Windows
         if: runner.os == 'Windows'
         run: python scripts/package.py --target x86_64-pc-windows-msvc
+      - name: Windows single-instance smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/diskreview.exe"
+          if (-not (Test-Path $exe)) { throw "Release binary is missing" }
+          $first = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          $stayed = $false
+          for ($i = 0; $i -lt 16; $i++) {
+            if ($first.HasExited) { break }
+            Start-Sleep -Milliseconds 500
+            if ($i -ge 3) { $stayed = $true; break }
+          }
+          if (-not $stayed) {
+            Write-Host "First process exited: $($first.ExitCode)"
+            throw "The first DiskReview window did not stay open, so the second launch could not be checked."
+          }
+          $notice = Join-Path $env:RUNNER_TEMP "diskreview-instance-notice.txt"
+          $env:DISKREVIEW_INSTANCE_NOTICE = $notice
+          $second = Start-Process -FilePath $exe -PassThru -Wait -WindowStyle Hidden
+          Remove-Item Env:DISKREVIEW_INSTANCE_NOTICE
+          Stop-Process -Id $first.Id -Force -ErrorAction SilentlyContinue
+          if ($second.ExitCode -ne 0) { throw "Second launch exited with $($second.ExitCode)" }
+          $text = Get-Content -Raw $notice
+          if ($text -notmatch "уже запущен") { throw "Second launch did not report that DiskReview is already running: $text" }
+          Write-Host "Second launch reported: $text"
       - name: Verify the extracted Linux package
         if: runner.os == 'Linux'
         shell: bash

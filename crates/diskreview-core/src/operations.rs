@@ -406,6 +406,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn mixed_windows_cache_path_reaches_the_real_recycle_bin() {
+        let _lock = crate::recycle::windows_test_lock();
         let base = directories::BaseDirs::new().unwrap();
         let dir = tempfile::tempdir_in(base.data_local_dir()).unwrap();
         let (dir, mut state, source, candidate) =

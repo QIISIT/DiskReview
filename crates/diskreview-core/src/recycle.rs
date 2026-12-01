@@ -232,22 +232,10 @@ pub fn put(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn volume_root(path: &Path) -> PathBuf {
-    path.ancestors()
-        .last()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from(r"C:\"))
-}
-
-#[cfg(target_os = "windows")]
-fn read_policy(path: &Path) -> io::Result<RecyclePolicy> {
+fn bitbucket_volume_key(path: &Path) -> io::Result<String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::{
-        GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW,
-    };
+    use windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
     use windows::core::PCWSTR;
-    use winreg::RegKey;
-    use winreg::enums::HKEY_CURRENT_USER;
 
     let root = volume_root(path);
     let root_wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
@@ -260,9 +248,34 @@ fn read_policy(path: &Path) -> io::Result<RecyclePolicy> {
         .unwrap_or(volume.len());
     let volume = String::from_utf16_lossy(&volume[..end]);
     let guid = volume.trim_start_matches(r"\\?\Volume").trim_matches('\\');
+    Ok(format!(
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}"
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn volume_root(path: &Path) -> PathBuf {
+    path.ancestors()
+        .last()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(r"C:\"))
+}
+
+#[cfg(target_os = "windows")]
+fn read_policy(path: &Path) -> io::Result<RecyclePolicy> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::core::PCWSTR;
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+
+    let root = volume_root(path);
+    let root_wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket";
-    let volume_key = hkcu.open_subkey(format!(r"{base}\Volume\{guid}")).ok();
+    let volume_key = hkcu
+        .open_subkey(bitbucket_volume_key(path).map_err(io::Error::other)?)
+        .ok();
     let global = hkcu.open_subkey(base).ok();
     if volume_key.is_none() && global.is_none() {
         return Err(io::Error::other(
@@ -363,6 +376,12 @@ fn recycle_item(path: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) fn windows_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 #[cfg(target_os = "windows")]
@@ -528,5 +547,75 @@ mod policy_tests {
     fn percent_decoding_keeps_plain_bytes_and_escapes() {
         assert_eq!(percent_decode("a%20b%2f"), b"a b/");
         assert_eq!(percent_decode("%zz"), b"%zz");
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_policy {
+    use super::*;
+    use std::fs;
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, RegDisposition};
+
+    struct DwordGuard {
+        path: String,
+        name: &'static str,
+        previous: Option<u32>,
+        delete_key: bool,
+    }
+
+    impl DwordGuard {
+        fn set(sample: &Path, name: &'static str, value: u32) -> Self {
+            let path = bitbucket_volume_key(sample).unwrap();
+            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+            let (key, disposition) = hkcu.create_subkey(&path).unwrap();
+            let previous = key.get_value(name).ok();
+            key.set_value(name, &value).unwrap();
+            Self {
+                path,
+                name,
+                previous,
+                delete_key: disposition == RegDisposition::REG_CREATED_NEW_KEY,
+            }
+        }
+    }
+
+    impl Drop for DwordGuard {
+        fn drop(&mut self) {
+            let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+            if self.delete_key {
+                let _ = hkcu.delete_subkey_all(&self.path);
+                return;
+            }
+            if let Ok(key) = hkcu.open_subkey_with_flags(&self.path, KEY_READ | KEY_SET_VALUE) {
+                if let Some(value) = self.previous {
+                    let _ = key.set_value(self.name, &value);
+                } else {
+                    let _ = key.delete_value(self.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn registry_nuke_and_zero_capacity_keep_the_file() {
+        let _lock = windows_test_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ordinary.tmp");
+        fs::write(&path, b"keep").unwrap();
+
+        {
+            let _guard = DwordGuard::set(&path, "NukeOnDelete", 1);
+            let error = put(&path).unwrap_err();
+            assert_eq!(fs::read(&path).unwrap(), b"keep");
+            assert!(error.to_string().contains("отключена"), "{error}");
+        }
+        {
+            let _enable = DwordGuard::set(&path, "NukeOnDelete", 0);
+            let _limit = DwordGuard::set(&path, "MaxCapacity", 0);
+            let error = put(&path).unwrap_err();
+            assert_eq!(fs::read(&path).unwrap(), b"keep");
+            assert!(error.to_string().contains("предела"), "{error}");
+        }
     }
 }
