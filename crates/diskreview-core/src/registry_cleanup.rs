@@ -1,4 +1,4 @@
-//! Reversible cleanup of confirmed stale per-user App Paths registrations.
+//! Reversible cleanup of stale per-user launch and uninstall registrations.
 
 #[cfg(target_os = "linux")]
 use std::path::Path;
@@ -9,6 +9,32 @@ use std::path::PathBuf;
 pub struct RegistryEntry {
     pub name: String,
     pub path: PathBuf,
+    #[cfg_attr(windows, serde(default, skip_serializing_if = "Option::is_none"))]
+    pub uninstall: Option<UninstallRegistration>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
+pub struct UninstallRegistration {
+    pub title: String,
+    pub values: Vec<UninstallValue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
+pub struct UninstallValue {
+    pub name: String,
+    pub code: u8,
+    pub bytes: Vec<u8>,
+}
+
+impl RegistryEntry {
+    pub fn label(&self) -> String {
+        self.uninstall.as_ref().map_or_else(
+            || format!("Путь запуска · {}", self.name),
+            |record| format!("Запись удаления · {}", record.title),
+        )
+    }
 }
 
 pub struct RegistryCleanup {
