@@ -52,7 +52,9 @@ pub fn clean(
     let interval = Duration::from_secs(1);
     let mut last_probe = None;
     let mut running = Ok(BTreeSet::new());
-    let (sources, _) = platform::sources(true);
+    let (mut sources, mut notes) = platform::sources(true);
+    let custom = state.custom_rules().map_err(|error| error.to_string())?;
+    platform::include_custom(&mut sources, &custom, &mut notes);
     Ok(execute(
         &mut state,
         items,
@@ -175,11 +177,15 @@ fn is_cache_app_process(app: &str, name: &str) -> bool {
     match app {
         "Firefox" => matches!(name, "firefox" | "firefox-esr" | "firefox-bin"),
         "Chrome" => matches!(name, "chrome" | "google-chrome" | "google-chrome-stable"),
+        "Chrome Beta" => matches!(name, "chrome" | "google-chrome-beta"),
         "Chromium" => matches!(name, "chrome" | "chromium" | "chromium-browser"),
         "Edge" => matches!(name, "msedge" | "microsoft-edge" | "microsoft-edge-stable"),
         "Brave" => matches!(name, "brave" | "brave-browser" | "brave-browser-stable"),
         "Vivaldi" => matches!(name, "vivaldi" | "vivaldi-bin" | "vivaldi-stable"),
         "Discord" => name == "discord",
+        "Slack" => name == "slack",
+        "Visual Studio Code" => matches!(name, "code" | "code-oss"),
+        "Visual Studio Code Insiders" => matches!(name, "code - insiders" | "code-insiders"),
         "Discord Canary" => matches!(name, "discordcanary" | "discord-canary"),
         _ => false,
     }
@@ -361,6 +367,7 @@ mod tests {
         relative: &str,
     ) -> (tempfile::TempDir, State, Source, Candidate) {
         let source = Source {
+            mask: None,
             root: dir.path().join(relative),
             label: "Chromium",
             kind: SourceKind::Chromium,

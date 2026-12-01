@@ -61,6 +61,7 @@ pub enum Category {
     Temporary,
     ApplicationCache,
     CrashReports,
+    Custom,
     Other,
 }
 
@@ -123,7 +124,7 @@ pub fn run(
     stop: &AtomicBool,
     progress: impl FnMut(&str, usize),
 ) -> Report {
-    scan(folder, Depth::Deep, exclusions, stop, progress)
+    scan(folder, Depth::Deep, exclusions, &[], stop, progress)
 }
 
 pub fn cleanup_scan(
@@ -132,19 +133,31 @@ pub fn cleanup_scan(
     stop: &AtomicBool,
     progress: impl FnMut(&str, usize),
 ) -> Report {
-    scan(None, depth, exclusions, stop, progress)
+    scan(None, depth, exclusions, &[], stop, progress)
+}
+
+pub fn cleanup_scan_with_rules(
+    depth: Depth,
+    exclusions: &[PathBuf],
+    custom: &[crate::custom_rules::CustomRule],
+    stop: &AtomicBool,
+    progress: impl FnMut(&str, usize),
+) -> Report {
+    scan(None, depth, exclusions, custom, stop, progress)
 }
 
 fn scan(
     folder: Option<PathBuf>,
     depth: Depth,
     exclusions: &[PathBuf],
+    custom: &[crate::custom_rules::CustomRule],
     stop: &AtomicBool,
     mut progress: impl FnMut(&str, usize),
 ) -> Report {
-    let (sources, notes) = match folder {
+    let (mut sources, mut notes) = match folder {
         Some(root) => (
             vec![Source {
+                mask: None,
                 root,
                 kind: SourceKind::Review,
                 label: "Обзор папки",
@@ -153,6 +166,9 @@ fn scan(
         ),
         None => platform::sources(depth == Depth::Deep),
     };
+    if depth == Depth::Deep {
+        platform::include_custom(&mut sources, custom, &mut notes);
+    }
     let mut protected = platform::personal_directories();
     protected.extend(exclusions.iter().cloned());
     let rules = rules::current();
@@ -351,6 +367,10 @@ pub(crate) fn inspect(
         .unwrap_or_default()
         .to_ascii_lowercase();
     let supported_entry = match source.kind {
+        SourceKind::Custom => source
+            .mask
+            .as_ref()
+            .is_some_and(|mask| crate::custom_rules::matches(mask, path)),
         SourceKind::Temp => {
             matches!(ext.as_str(), "tmp" | "temp") && old_enough(&metadata, now, TEMP_AGE_DAYS)
         }
@@ -390,6 +410,7 @@ pub(crate) fn inspect(
         SourceKind::NvidiaShader => Category::ApplicationCache,
         #[cfg(target_os = "windows")]
         SourceKind::CrashReport => Category::CrashReports,
+        SourceKind::Custom => Category::Custom,
         SourceKind::Review => Category::Other,
     };
     let row = |status, reason: &str, rule| Row {
@@ -421,7 +442,7 @@ pub(crate) fn inspect(
         return Ok(None);
     }
     if rules::personal_extension(&ext)
-        || (source.kind == SourceKind::Temp
+        || (matches!(source.kind, SourceKind::Temp | SourceKind::Custom)
             && path
                 .file_stem()
                 .and_then(|stem| Path::new(stem).extension())
@@ -443,9 +464,10 @@ pub(crate) fn inspect(
     let mut file = match source.kind {
         // A writer can grant delete sharing. Probe for exclusive access here and
         // again at cleanup so an open temp, shader or dump is excluded.
-        SourceKind::Temp | SourceKind::NvidiaShader | SourceKind::CrashReport => {
-            platform::open_idle_file(path)?
-        }
+        SourceKind::Temp
+        | SourceKind::NvidiaShader
+        | SourceKind::CrashReport
+        | SourceKind::Custom => platform::open_idle_file(path)?,
         _ => platform::open_file(path)?,
     };
     let opened = file.metadata()?;
@@ -511,6 +533,14 @@ pub(crate) fn inspect(
         )
     } else {
         match source.kind {
+            SourceKind::Custom => row(
+                Status::Cache,
+                "Имя файла соответствует пользовательскому правилу. Проверьте его перед переносом.",
+                source
+                    .mask
+                    .as_ref()
+                    .map(|mask| format!("custom-mask@1:{mask}")),
+            ),
             #[cfg(target_os = "windows")]
             SourceKind::Temp => row(
                 Status::Cache,
@@ -720,7 +750,7 @@ fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S:
 /// Default cleanup selection. Proven cache is checked. Ambiguous temporary
 /// files and crash dumps stay visible until the user selects them.
 pub fn preselect_for_cleanup(category: Category, rule: Option<&str>) -> bool {
-    category != Category::CrashReports
+    !matches!(category, Category::CrashReports | Category::Custom)
         && rule.is_some_and(|rule| !rule.starts_with("windows-user-temp@"))
 }
 
@@ -786,6 +816,7 @@ mod tests {
     fn review(root: &Path, kind: SourceKind, protected: &[PathBuf], stop: &AtomicBool) -> Report {
         let mut report = Report::default();
         let source = Source {
+            mask: None,
             root: root.to_owned(),
             label: "Тест",
             kind,
@@ -924,6 +955,46 @@ mod tests {
     }
 
     #[test]
+    fn custom_mask_preserves_personal_files_and_requires_the_original_rule() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::write(root.join("plain.log"), b"example cache data").unwrap();
+        fs::write(root.join("photo.log"), b"\xff\xd8\xff\xe0photo data").unwrap();
+        fs::write(root.join("notes.docx.log"), b"document data").unwrap();
+        fs::write(root.join("outside.tmp"), b"example temp data").unwrap();
+        let mut source = Source {
+            root: root.into(),
+            kind: SourceKind::Custom,
+            label: "Тест",
+            mask: Some("*.log".into()),
+        };
+        let mut report = Report::default();
+        scan_source(
+            &source,
+            &[],
+            None,
+            &AtomicBool::new(false),
+            SystemTime::now(),
+            &mut report,
+            &mut |_, _| {},
+        );
+        assert_eq!(report.rows.len(), 3);
+        assert_eq!(status(&report, "photo.log"), Status::Protected);
+        assert_eq!(status(&report, "notes.docx.log"), Status::Protected);
+        let row = report
+            .rows
+            .iter()
+            .find(|row| row.path.ends_with("plain.log"))
+            .unwrap();
+        let candidate = row.candidate().unwrap();
+        assert!(!preselect_for_cleanup(row.category, row.rule.as_deref()));
+        assert!(recheck(candidate, std::slice::from_ref(&source), &[]).is_ok());
+        assert!(recheck(candidate, &[], &[]).is_err());
+        source.mask = Some("plain.*".into());
+        assert!(recheck(candidate, &[source], &[]).is_err());
+    }
+
+    #[test]
     fn nested_cache_requires_the_same_ancestors_and_current_exclusions() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path().join("cache");
@@ -954,6 +1025,7 @@ mod tests {
         );
         let candidate = report.rows[0].candidate().unwrap();
         let sources = [Source {
+            mask: None,
             root,
             kind: SourceKind::Chromium,
             label: "Тест",
@@ -1080,6 +1152,7 @@ mod tests {
                 .and_then(Row::candidate)
                 .unwrap();
             let sources = [Source {
+                mask: None,
                 root: root.into(),
                 kind,
                 label: "Тест",
