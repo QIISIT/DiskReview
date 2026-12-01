@@ -152,7 +152,7 @@ export component Sidebar inherits Rectangle {
         }
         Action {
             label: "Очистка файлов"; glyph: @image-url("icons/cleanup.svg");
-            enabled: root.results-available; active: root.section == 1; start-aligned: true;
+            enabled: root.results-available; active: root.section == 1 || root.section == 5 || root.section == 9; start-aligned: true;
             clicked => { root.section-requested(1); }
         }
         Action {

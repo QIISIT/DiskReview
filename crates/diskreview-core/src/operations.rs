@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -37,23 +38,38 @@ pub struct Batch {
     pub items: Vec<ItemResult>,
     pub moved_bytes: u64,
     pub stopped: bool,
+    pub pause_reason: Option<String>,
 }
 
 pub fn clean(
     items: &[Candidate],
     stop: &AtomicBool,
-    progress: impl FnMut(usize, usize),
+    mut progress: impl FnMut(usize, usize),
 ) -> Result<Batch, String> {
     let mut state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
-    ensure_browsers_closed(items.iter().filter_map(|item| item.browser))?;
+    let apps: BTreeSet<_> = items.iter().filter_map(|item| item.browser).collect();
+    ensure_cache_apps_closed(&apps)?;
+    let interval = Duration::from_secs(1);
+    let mut next_check = Instant::now() + interval;
     let (sources, _) = platform::sources(true);
     Ok(execute(
         &mut state,
         items,
         &sources,
         stop,
-        progress,
+        |index, total| {
+            if !apps.is_empty() && Instant::now() >= next_check {
+                let remaining = items[index - 1..]
+                    .iter()
+                    .filter_map(|item| item.browser)
+                    .collect();
+                ensure_cache_apps_closed(&remaining)?;
+                next_check = Instant::now() + interval;
+            }
+            progress(index, total);
+            Ok(())
+        },
         crate::recycle::put,
     ))
 }
@@ -83,13 +99,15 @@ pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Bat
     }
     let candidate = &file.0;
     let (sources, _) = platform::sources(true);
-    ensure_browsers_closed(sources.iter().filter_map(|source| {
-        (matches!(
-            source.kind,
-            platform::SourceKind::Chromium | platform::SourceKind::Firefox
-        ) && scan::same_location(&source.root, &candidate.root))
-        .then_some(source.label)
-    }))?;
+    let apps = sources
+        .iter()
+        .filter_map(|source| {
+            (source.kind.requires_closed_app()
+                && scan::same_location(&source.root, &candidate.root))
+            .then_some(source.label)
+        })
+        .collect();
+    ensure_cache_apps_closed(&apps)?;
     let item = process(
         &mut state,
         candidate,
@@ -105,6 +123,7 @@ pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Bat
         items: vec![item],
         moved_bytes,
         stopped: false,
+        pause_reason: None,
     })
 }
 
@@ -122,40 +141,38 @@ fn recheck_personal(file: &PersonalFile, exclusions: &[PathBuf]) -> io::Result<(
     Ok(())
 }
 
-fn ensure_browsers_closed(browsers: impl Iterator<Item = &'static str>) -> Result<(), String> {
-    let browsers: BTreeSet<_> = browsers.collect();
-    if browsers.is_empty() {
+fn ensure_cache_apps_closed(apps: &BTreeSet<&str>) -> Result<(), String> {
+    if apps.is_empty() {
         return Ok(());
     }
     let processes = platform::process_names()
-        .map_err(|error| format!("Не удалось проверить, закрыты ли браузеры. {error}"))?;
-    let running: Vec<_> = browsers
-        .into_iter()
-        .filter(|browser| {
-            processes
-                .iter()
-                .any(|name| is_browser_process(browser, name))
-        })
+        .map_err(|error| format!("Не удалось проверить, закрыты ли приложения. {error}"))?;
+    let running: Vec<_> = apps
+        .iter()
+        .copied()
+        .filter(|app| processes.iter().any(|name| is_cache_app_process(app, name)))
         .collect();
     if !running.is_empty() {
         return Err(format!(
-            "Закройте браузеры перед очисткой: {}. Затем повторите перенос.",
+            "Закройте следующие приложения и повторите перенос. {}",
             running.join(", ")
         ));
     }
     Ok(())
 }
 
-fn is_browser_process(browser: &str, name: &str) -> bool {
+fn is_cache_app_process(app: &str, name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
-    match browser {
+    match app {
         "Firefox" => matches!(name, "firefox" | "firefox-esr" | "firefox-bin"),
         "Chrome" => matches!(name, "chrome" | "google-chrome" | "google-chrome-stable"),
         "Chromium" => matches!(name, "chrome" | "chromium" | "chromium-browser"),
         "Edge" => matches!(name, "msedge" | "microsoft-edge" | "microsoft-edge-stable"),
         "Brave" => matches!(name, "brave" | "brave-browser" | "brave-browser-stable"),
         "Vivaldi" => matches!(name, "vivaldi" | "vivaldi-bin" | "vivaldi-stable"),
+        "Discord" => name == "discord",
+        "Discord Canary" => matches!(name, "discordcanary" | "discord-canary"),
         _ => false,
     }
 }
@@ -169,7 +186,7 @@ fn execute(
     items: &[Candidate],
     sources: &[Source],
     stop: &AtomicBool,
-    mut progress: impl FnMut(usize, usize),
+    mut progress: impl FnMut(usize, usize) -> Result<(), String>,
     mut move_to_trash: impl FnMut(&Path) -> io::Result<()>,
 ) -> Batch {
     let mut batch = Batch::default();
@@ -178,7 +195,11 @@ fn execute(
             batch.stopped = true;
             break;
         }
-        progress(index + 1, items.len());
+        if let Err(reason) = progress(index + 1, items.len()) {
+            batch.stopped = true;
+            batch.pause_reason = Some(reason);
+            break;
+        }
         let item = process(
             state,
             candidate,
@@ -308,11 +329,15 @@ mod tests {
     }
 
     #[test]
-    fn checks_only_processes_for_the_selected_browser() {
-        assert!(is_browser_process("Firefox", "FireFox.EXE"));
-        assert!(is_browser_process("Firefox", "firefox-esr"));
-        assert!(!is_browser_process("Firefox", "chromium"));
-        assert!(!is_browser_process("Edge", "msedgewebview2.exe"));
+    fn checks_only_processes_for_the_selected_app() {
+        assert!(is_cache_app_process("Firefox", "FireFox.EXE"));
+        assert!(is_cache_app_process("Firefox", "firefox-esr"));
+        assert!(!is_cache_app_process("Firefox", "chromium"));
+        assert!(!is_cache_app_process("Edge", "msedgewebview2.exe"));
+        assert!(is_cache_app_process("Discord", "Discord.EXE"));
+        assert!(is_cache_app_process("Discord Canary", "DiscordCanary.exe"));
+        assert!(is_cache_app_process("Discord Canary", "discord-canary"));
+        assert!(!is_cache_app_process("Discord", "DiscordCanary.exe"));
         assert!(platform::process_names().is_ok_and(|names| !names.is_empty()));
     }
 
@@ -380,7 +405,7 @@ mod tests {
             std::slice::from_ref(&candidate),
             &[source],
             &AtomicBool::new(false),
-            |_, _| {},
+            |_, _| Ok(()),
             crate::recycle::put,
         );
         assert_eq!(
@@ -408,7 +433,7 @@ mod tests {
             std::slice::from_ref(&candidate),
             &[source],
             &AtomicBool::new(false),
-            |_, _| {},
+            |_, _| Ok(()),
             |path| {
                 let competing = State::open_at(&db).unwrap();
                 assert_eq!(competing.journal().unwrap()[0].status, "pending");
@@ -436,7 +461,7 @@ mod tests {
                 std::slice::from_ref(&candidate),
                 &[source],
                 &AtomicBool::new(false),
-                |_, _| {},
+                |_, _| Ok(()),
                 |_| panic!("must stay in place"),
             );
             assert_eq!(batch.items[0].outcome, Outcome::Skipped);
@@ -453,7 +478,7 @@ mod tests {
             std::slice::from_ref(&candidate),
             &source,
             &AtomicBool::new(false),
-            |_, _| {},
+            |_, _| Ok(()),
             |_| Err(io::Error::other("корзина недоступна")),
         );
         assert_eq!(batch.items[0].outcome, Outcome::Failed);
@@ -467,7 +492,7 @@ mod tests {
             &[candidate],
             &source,
             &AtomicBool::new(false),
-            |_, _| {},
+            |_, _| Ok(()),
             |_| panic!("must not repeat an unknown result"),
         );
         assert_eq!(batch.items[0].outcome, Outcome::Skipped);
@@ -481,13 +506,44 @@ mod tests {
             std::slice::from_ref(&candidate),
             &[source],
             &AtomicBool::new(true),
-            |_, _| {},
+            |_, _| Ok(()),
             |_| panic!("cancelled batch"),
         );
         assert!(batch.stopped);
         assert!(batch.items.is_empty());
         assert!(state.journal().unwrap().is_empty());
         assert!(candidate.path.exists());
+    }
+
+    #[test]
+    fn app_reopening_pauses_without_touching_the_rest_of_the_plan() {
+        let (_first_dir, mut state, first_source, first) = fixture();
+        let (_second_dir, _second_state, second_source, second) = fixture();
+        let items = [first, second];
+        let sources = [first_source, second_source];
+        let batch = execute(
+            &mut state,
+            &items,
+            &sources,
+            &AtomicBool::new(false),
+            |index, _| {
+                if index == 2 {
+                    Err("Приложение снова запущено.".into())
+                } else {
+                    Ok(())
+                }
+            },
+            |path| fs::remove_file(path),
+        );
+        assert!(batch.stopped);
+        assert_eq!(
+            batch.pause_reason.as_deref(),
+            Some("Приложение снова запущено.")
+        );
+        assert_eq!(batch.items.len(), 1);
+        assert_eq!(batch.items[0].outcome, Outcome::Moved);
+        assert_eq!(state.journal().unwrap().len(), 1);
+        assert!(items[1].path().exists());
     }
 
     #[test]
@@ -506,7 +562,7 @@ mod tests {
             std::slice::from_ref(&candidate),
             &[source],
             &AtomicBool::new(false),
-            |_, _| {},
+            |_, _| Ok(()),
             |_| panic!("root was replaced"),
         );
         assert_eq!(batch.items[0].outcome, Outcome::Skipped);

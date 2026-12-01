@@ -13,14 +13,27 @@ use linux as os;
 #[cfg(target_os = "windows")]
 use windows as os;
 
+#[cfg(target_os = "windows")]
+pub use os::open_idle_file;
 pub use os::{contains, directory_identity, identity, open_file, owned, process_names, special};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Chromium,
+    ChromiumApp,
     Firefox,
     Temp,
+    #[cfg(target_os = "windows")]
+    NvidiaShader,
+    #[cfg(target_os = "windows")]
+    CrashReport,
     Review,
+}
+
+impl SourceKind {
+    pub(crate) fn requires_closed_app(self) -> bool {
+        matches!(self, Self::Chromium | Self::ChromiumApp | Self::Firefox)
+    }
 }
 
 pub struct Source {
@@ -96,12 +109,24 @@ pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
         notes
             .push("Каталог кэша находится вне домашнего профиля. Кэши браузеров пропущены.".into());
     }
-    if deep && (cfg!(target_os = "linux") || contains(base.home_dir(), &temp)) {
+    if (cfg!(target_os = "linux") && deep)
+        || (cfg!(target_os = "windows") && contains(base.home_dir(), &temp))
+    {
         sources.push(Source {
             root: temp,
             label: "Временные файлы",
             kind: SourceKind::Temp,
         });
+    }
+    if deep {
+        // These are dedicated app caches and diagnostic directories, never profile roots.
+        sources.extend(
+            os::deep_cleanup_sources(&base)
+                .into_iter()
+                .filter(|source| {
+                    contains(base.home_dir(), &source.root) && source.root != base.home_dir()
+                }),
+        );
     }
     (sources, notes)
 }

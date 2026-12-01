@@ -1,4 +1,4 @@
-use super::Identity;
+use super::{Identity, Source, SourceKind};
 use directories::BaseDirs;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
@@ -39,6 +39,31 @@ pub fn extra_chromium(base: &BaseDirs) -> Vec<(PathBuf, &'static str)> {
 
 pub fn firefox_locations(base: &BaseDirs, _: bool) -> Vec<PathBuf> {
     vec![base.data_local_dir().join("Mozilla/Firefox/Profiles")]
+}
+
+pub fn deep_cleanup_sources(base: &BaseDirs) -> [Source; 4] {
+    [
+        Source {
+            root: base.config_dir().join("discord/Cache/Cache_Data"),
+            label: "Discord",
+            kind: SourceKind::ChromiumApp,
+        },
+        Source {
+            root: base.config_dir().join("discordcanary/Cache/Cache_Data"),
+            label: "Discord Canary",
+            kind: SourceKind::ChromiumApp,
+        },
+        Source {
+            root: base.data_local_dir().join("NVIDIA/DXCache"),
+            label: "Кэш шейдеров NVIDIA",
+            kind: SourceKind::NvidiaShader,
+        },
+        Source {
+            root: base.data_local_dir().join("CrashDumps"),
+            label: "Дампы сбоев приложений",
+            kind: SourceKind::CrashReport,
+        },
+    ]
 }
 
 pub fn local_path(path: &Path) -> bool {
@@ -103,6 +128,14 @@ pub fn directory_identity(path: &Path) -> io::Result<Identity> {
 pub fn open_file(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+pub fn open_idle_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
 }

@@ -1,5 +1,7 @@
 import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
+import { CleanupCategories, CleanupCategoryRow, RegistryCleanup, RegistryRow } from "cleanup.slint";
+export { CleanupCategoryRow, RegistryRow }
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
 import { ChartRow, ConfirmAction, InventoryView, ServiceRow, ServicesView, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
@@ -163,6 +165,7 @@ export component AppWindow inherits Window {
     in-out property <int> profile-index;
     out property <bool> native-profile: profile-index == (os-name == "Windows" ? 0 : 1);
     in property <bool> busy;
+    in property <bool> cancelable: true;
     in property <bool> has-report;
     in property <string> status: "Готово к проверке";
     in property <string> scanned: "—";
@@ -193,6 +196,14 @@ export component AppWindow inherits Window {
     in property <string> plan-size;
     in property <[string]> plan-categories;
     in property <string> cleanup-message;
+    in-out property <bool> cleanup-files;
+    in property <[CleanupCategoryRow]> cleanup-categories;
+    in property <[RegistryRow]> registry-rows;
+    in property <string> registry-message: "Проверку можно запустить здесь или из глубокой очистки.";
+    in property <[string]> registry-backups;
+    in-out property <int> registry-backup-index: -1;
+    in property <int> registry-count;
+    in property <int> registry-total;
     out property <bool> native-windows: native-profile && os-name == "Windows";
     in property <[SystemRow]> inventory-rows;
     in property <SystemRow> inventory-selected;
@@ -245,6 +256,11 @@ export component AppWindow inherits Window {
     callback mark_requested(int, bool);
     callback mark_all(bool);
     callback cleanup_requested();
+    callback cleanup_category_mark(int, bool);
+    callback cleanup_category_files(int);
+    callback registry_scan();
+    callback registry_mark(int, bool);
+    callback registry_apply(int);
     callback trash_requested();
     callback scan_requested(bool);
     callback inventory_requested();
@@ -298,7 +314,7 @@ export component AppWindow inherits Window {
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
-                            root.section == 8 ? "Карта места" : "Журнал";
+                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
@@ -318,7 +334,7 @@ export component AppWindow inherits Window {
                         label: "Оформление";
                         clicked => { root.settings_requested(5); }
                     }
-                    if root.section == 6 || root.section == 7 || root.busy : Action {
+                    if (root.section == 6 || root.section == 7 || root.busy) && (!root.busy || root.cancelable) : Action {
                         label: root.busy ? "Остановить" : "Обновить";
                         enabled: root.native-profile;
                         primary: true;
@@ -356,7 +372,8 @@ export component AppWindow inherits Window {
                         spacing: 12px;
                         CleanupCard {
                             heading: "Быстрая очистка";
-                            description: "Проверяет основные профили браузеров и предлагает файлы для корзины.";
+                            description: root.native-windows ? "Основные профили браузеров и старые временные файлы пользователя." :
+                                "Кэш основных профилей браузеров.";
                             button: "Начать быструю";
                             primary: true;
                             enabled: !root.busy;
@@ -364,7 +381,8 @@ export component AppWindow inherits Window {
                         }
                         CleanupCard {
                             heading: "Глубокая очистка";
-                            description: "Проверяет дополнительные браузеры, все найденные профили и временные файлы.";
+                            description: root.native-windows ? "Все найденные профили, кэш программ, дампы и устаревшие пути запуска в реестре." :
+                                "Дополнительные браузеры, кэш приложений и обзор временных файлов.";
                             button: "Начать глубокую";
                             enabled: !root.busy;
                             requested => { root.scan_requested(true); }
@@ -373,7 +391,7 @@ export component AppWindow inherits Window {
                     if root.has-report : HorizontalLayout {
                         spacing: 10px;
                         Metric { caption: "Проверено записей"; value: root.scanned; }
-                        Metric { caption: "Объём распознанного кэша"; value: root.cache-size; emphasis: Colors.accent-ink; }
+                        Metric { caption: "Доступно для очистки"; value: root.cache-size; emphasis: Colors.accent-ink; }
                         Metric { caption: "Защищено файлов"; value: root.protected-count; emphasis: Colors.protected; }
                     }
                     if root.has-report : HorizontalLayout {
@@ -406,10 +424,34 @@ export component AppWindow inherits Window {
                             clicked => { root.section_requested(3); root.settings_requested(0); }
                         }
                     }
+                    if root.section == 1 : HorizontalLayout {
+                        spacing: 8px;
+                        Action { label: "Категории"; active: !root.cleanup-files; clicked => { root.cleanup-files = false; } }
+                        Action { label: "Файлы"; active: root.cleanup-files; clicked => { root.cleanup-files = true; } }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.native-windows : Action {
+                            label: root.registry-total > 0 ? "Реестр (" + root.registry-total + ")" : "Реестр";
+                            enabled: !root.busy; clicked => { root.section_requested(9); }
+                        }
+                    }
+                    if root.section == 1 && !root.cleanup-files : VerticalLayout {
+                        vertical-stretch: 1;
+                        if root.cleanup-categories.length == 0 : Text {
+                            text: root.has-report ? "Подходящие файлы не найдены." : "Запустите быструю или глубокую проверку.";
+                            color: Colors.mute; wrap: word-wrap;
+                        }
+                        CleanupCategories {
+                            rows: root.cleanup-categories; busy: root.busy;
+                            choose(id, value) => { root.cleanup_category_mark(id, value); }
+                            files(id) => { root.cleanup_category_files(id); }
+                        }
+                    }
+                    if root.section == 2 || root.cleanup-files : VerticalLayout {
+                        vertical-stretch: 1; spacing: 8px;
                     if root.section == 1 && root.result-group != "" : HorizontalLayout {
                         spacing: 8px;
                         Text { text: root.result-group; color: Colors.accent-ink; vertical-alignment: center; }
-                        Action { label: "Все категории"; clicked => { root.clear_map_group(); } }
+                        Action { label: "Все файлы"; clicked => { root.clear_map_group(); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
                     HorizontalLayout {
@@ -420,7 +462,7 @@ export component AppWindow inherits Window {
                             edited => { root.filters_changed(); }
                         }
                         if root.section == 1 : ComboBox {
-                            model: ["Все файлы", "Распознанный кэш", "Защищённые", "Пропущенные", "В корзине", "Проверить"];
+                            model: ["Все файлы", "Подходит для очистки", "Защищённые", "Пропущенные", "В корзине", "Проверить"];
                             current-index <=> root.filter;
                             horizontal-stretch: 0;
                             selected => { root.filters_changed(); }
@@ -517,13 +559,14 @@ export component AppWindow inherits Window {
                         Action { label: "Дальше"; enabled: root.has-next; clicked => { root.page_requested(1); } }
                     }
                     if root.section == 1 && root.has-report && !root.busy && !root.can-clean : Text {
-                        text: "Подтверждённого кэша нет. Выберите файл, чтобы увидеть причину и доступные действия.";
+                        text: "Для выбранного режима нет подходящих файлов. Выберите файл, чтобы увидеть причину и доступные действия.";
                         color: Colors.mute; wrap: word-wrap;
+                    }
                     }
                     if root.section == 1 && root.has-report : HorizontalLayout {
                         spacing: 8px;
                         Action {
-                            label: "Выбрать весь кэш"; enabled: !root.busy && root.can-clean;
+                            label: root.cleanup-files && root.result-group != "" ? "Выбрать категорию" : "Рекомендуемые"; enabled: !root.busy && root.can-clean;
                             clicked => { root.mark_all(true); }
                         }
                         Action {
@@ -545,7 +588,7 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Text { text: root.plan-size; color: Colors.accent-ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
                     Text {
-                        text: "Закройте браузеры из списка и нажмите «Переместить в корзину». Место освободится после очистки корзины.";
+                        text: "Если в плане есть кэш работающего приложения, закройте это приложение. Место освободится после очистки корзины.";
                         color: Colors.mute; wrap: word-wrap;
                     }
                     if root.cleanup-message != "" : Text {
@@ -723,6 +766,16 @@ export component AppWindow inherits Window {
                     enabled: !root.busy;
                     confirmed => { root.confirm_maintenance(); }
                     cancelled => { root.cancel_maintenance(); }
+                }
+
+                if root.section == 9 && root.native-windows : RegistryCleanup {
+                    vertical-stretch: 1;
+                    rows: root.registry-rows; chosen: root.registry-count; busy: root.busy;
+                    message: root.registry-message; backups: root.registry-backups; backup-index <=> root.registry-backup-index;
+                    back => { root.section_requested(1); }
+                    scan => { root.registry_scan(); }
+                    choose(id, value) => { root.registry_mark(id, value); }
+                    apply(index) => { root.registry_apply(index); }
                 }
 
                 if root.section == 8 : SpaceMap {

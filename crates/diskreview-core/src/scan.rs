@@ -12,7 +12,7 @@ const MAX_ENTRIES_PER_SOURCE: usize = 20_000;
 const MAX_ROWS: usize = 10_000;
 const MAX_ERRORS: usize = 30;
 const DAY: u64 = 86_400;
-const TEMP_AGE_DAYS: u64 = 30;
+const TEMP_AGE_DAYS: u64 = if cfg!(target_os = "windows") { 2 } else { 30 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,6 +58,8 @@ pub enum Category {
     WebCache,
     CodeCache,
     Temporary,
+    ApplicationCache,
+    CrashReports,
     Other,
 }
 
@@ -278,9 +280,31 @@ pub(crate) fn inspect(
         .and_then(OsStr::to_str)
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if source.kind == SourceKind::Temp
-        && (!matches!(ext.as_str(), "tmp" | "temp") || !old_enough(&metadata, now, TEMP_AGE_DAYS))
-    {
+    let supported_entry = match source.kind {
+        SourceKind::Temp => {
+            matches!(ext.as_str(), "tmp" | "temp") && old_enough(&metadata, now, TEMP_AGE_DAYS)
+        }
+        #[cfg(target_os = "windows")]
+        SourceKind::NvidiaShader => {
+            ext == "nvph"
+                && path
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(nvidia_shader_stem)
+                && old_enough(&metadata, now, 2)
+        }
+        #[cfg(target_os = "windows")]
+        SourceKind::CrashReport => {
+            ext == "dmp"
+                && path
+                    .file_stem()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(crash_report_stem)
+                && old_enough(&metadata, now, 14)
+        }
+        _ => true,
+    };
+    if !supported_entry {
         return Ok(None);
     }
     let category = match source.kind {
@@ -290,7 +314,12 @@ pub(crate) fn inspect(
             Category::CodeCache
         }
         SourceKind::Chromium | SourceKind::Firefox => Category::WebCache,
+        SourceKind::ChromiumApp => Category::ApplicationCache,
         SourceKind::Temp => Category::Temporary,
+        #[cfg(target_os = "windows")]
+        SourceKind::NvidiaShader => Category::ApplicationCache,
+        #[cfg(target_os = "windows")]
+        SourceKind::CrashReport => Category::CrashReports,
         SourceKind::Review => Category::Other,
     };
     let row = |status, reason: &str, rule| Row {
@@ -321,7 +350,16 @@ pub(crate) fn inspect(
     if !platform::owned(&metadata) {
         return Ok(None);
     }
-    if rules::personal_extension(&ext) {
+    if rules::personal_extension(&ext)
+        || (source.kind == SourceKind::Temp
+            && path
+                .file_stem()
+                .and_then(|stem| Path::new(stem).extension())
+                .and_then(OsStr::to_str)
+                .is_some_and(|extension| {
+                    rules::personal_extension(&extension.to_ascii_lowercase())
+                }))
+    {
         return Ok(Some(row(
             Status::Protected,
             "Расширение соответствует личным данным.",
@@ -329,7 +367,17 @@ pub(crate) fn inspect(
         )));
     }
 
+    #[cfg(target_os = "linux")]
     let mut file = platform::open_file(path)?;
+    #[cfg(target_os = "windows")]
+    let mut file = match source.kind {
+        // A writer can grant delete sharing. Probe for exclusive access here and
+        // again at cleanup so an open temp, shader or dump is excluded.
+        SourceKind::Temp | SourceKind::NvidiaShader | SourceKind::CrashReport => {
+            platform::open_idle_file(path)?
+        }
+        _ => platform::open_file(path)?,
+    };
     let opened = file.metadata()?;
     let identity = platform::identity(&file, &opened)?;
     if !opened.is_file()
@@ -375,24 +423,48 @@ pub(crate) fn inspect(
         Some(rule) => rule.matches(path, &mut file, &header[..header_len], opened.len())?,
         None => false,
     };
+    let header = &header[..header_len];
     let mut decision = if let Some(rule) = rule.filter(|_| valid_cache) {
         row(
             Status::Cache,
             &rule.reason,
             Some(format!("{}@{}", rule.id, rule.version)),
         )
-    } else if rules::personal_signature(&header[..header_len]) {
+    } else if rules::personal_signature(header)
+        || header.starts_with(b"MZ")
+        || header.starts_with(b"\x7fELF")
+    {
         row(
             Status::Protected,
             "Заголовок соответствует личным данным.",
             None,
         )
     } else {
-        row(
-            Status::Skipped,
-            "Поддерживаемый технический формат не подтверждён.",
-            None,
-        )
+        match source.kind {
+            #[cfg(target_os = "windows")]
+            SourceKind::Temp => row(
+                Status::Cache,
+                "Временный файл старше двух суток в папке Temp текущего пользователя.",
+                Some("windows-user-temp@1".into()),
+            ),
+            #[cfg(target_os = "windows")]
+            SourceKind::NvidiaShader => row(
+                Status::Cache,
+                "Файл .nvph старше двух суток в каталоге кэша шейдеров NVIDIA.",
+                Some("windows-nvidia-shader@1".into()),
+            ),
+            #[cfg(target_os = "windows")]
+            SourceKind::CrashReport if minidump_header(header, opened.len()) => row(
+                Status::Cache,
+                "Дамп сбоя приложения старше 14 суток. В нём могут быть данные рабочего сеанса.",
+                Some("windows-user-crashdump@1".into()),
+            ),
+            _ => row(
+                Status::Skipped,
+                "Поддерживаемый технический формат не подтверждён.",
+                None,
+            ),
+        }
     };
     let after = file.metadata()?;
     if after.len() != opened.len()
@@ -415,7 +487,7 @@ pub(crate) fn inspect(
                 size: after.len(),
                 modified: after.modified()?,
                 rule: rule.clone(),
-                browser: Some(source.label),
+                browser: source.kind.requires_closed_app().then_some(source.label),
             });
         } else {
             decision.manual = true;
@@ -496,11 +568,8 @@ pub(crate) fn recheck(
 ) -> io::Result<()> {
     let source = sources
         .iter()
-        .find(|source| {
-            matches!(source.kind, SourceKind::Chromium | SourceKind::Firefox)
-                && source.root == candidate.root
-        })
-        .ok_or_else(|| io::Error::other("источник кэша больше не доступен"))?;
+        .find(|source| source.kind != SourceKind::Review && source.root == candidate.root)
+        .ok_or_else(|| io::Error::other("источник очистки больше не доступен"))?;
     if candidate.path.parent() != Some(source.root.as_path())
         || is_excluded(&candidate.path, exclusions)
     {
@@ -530,13 +599,45 @@ pub(crate) fn recheck(
 
 fn old_enough(metadata: &Metadata, now: SystemTime, days: u64) -> bool {
     let age = Duration::from_secs(days * DAY);
-    [metadata.modified(), metadata.accessed()]
-        .into_iter()
-        .all(|time| {
-            time.ok()
-                .and_then(|at| now.duration_since(at).ok())
-                .is_some_and(|elapsed| elapsed >= age)
-        })
+    let check = |time: io::Result<SystemTime>| {
+        time.ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|elapsed| elapsed >= age)
+    };
+    // On Windows, reading a file during preview can advance its access time.
+    check(metadata.modified()) && (cfg!(target_os = "windows") || check(metadata.accessed()))
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn nvidia_shader_stem(name: &str) -> bool {
+    name.len() == 16 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn crash_report_stem(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(app, pid)| {
+        Path::new(app)
+            .extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            && pid.parse::<u32>().is_ok_and(|pid| pid != 0)
+            && pid.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn minidump_header(header: &[u8], size: u64) -> bool {
+    let Some(header) = header.get(..16) else {
+        return false;
+    };
+    let field = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+    let streams = field(8);
+    let directory = field(12);
+    header.starts_with(b"MDMP")
+        && field(4) as u16 == 0xa793
+        && streams != 0
+        && directory >= 32
+        && u64::from(directory) + 12 * u64::from(streams) <= size
 }
 
 fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
@@ -731,11 +832,114 @@ mod tests {
         write_age(&root.join("old.txt"), b"data", 45);
         write_age(&root.join("old.TEMP"), b"unknown", 45);
         write_age(&root.join("photo.tmp"), b"\xff\xd8\xffdata", 45);
+        write_age(&root.join("notes.docx.tmp"), b"editing data", 45);
 
         let report = review(root, SourceKind::Temp, &[], &AtomicBool::new(false));
-        assert_eq!(report.rows.len(), 2, "{report:?}");
-        assert_eq!(status(&report, "old.TEMP"), Status::Skipped);
+        assert_eq!(report.rows.len(), 3, "{report:?}");
+        let expected = if cfg!(target_os = "windows") {
+            Status::Cache
+        } else {
+            Status::Skipped
+        };
+        assert_eq!(status(&report, "old.TEMP"), expected);
         assert_eq!(status(&report, "photo.tmp"), Status::Protected);
+        assert_eq!(status(&report, "notes.docx.tmp"), Status::Protected);
+    }
+
+    #[test]
+    fn classifies_only_verified_electron_cache_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("Cookies");
+        let file = dir.path().join("0000000000000001_0");
+        fs::write(&kept, b"SQLite format 3\0").unwrap();
+        fs::write(&file, cache_entry()).unwrap();
+        let report = review(
+            dir.path(),
+            SourceKind::ChromiumApp,
+            &[],
+            &AtomicBool::new(false),
+        );
+        assert_eq!(status(&report, "Cookies"), Status::Protected);
+        let eligible = report.rows.iter().find(|row| row.path == file).unwrap();
+        assert_eq!(eligible.category, Category::ApplicationCache);
+        assert_eq!(eligible.candidate().unwrap().browser, Some("Тест"));
+    }
+
+    #[test]
+    fn requires_known_shader_name_and_bounded_minidump_directory() {
+        assert!(nvidia_shader_stem("0000a91d1234ABCD"));
+        assert!(!nvidia_shader_stem("work"));
+        assert!(crash_report_stem("Demo.EXE.1234"));
+        assert!(!crash_report_stem("Demo.exe.0"));
+        assert!(!crash_report_stem("Demo.log.1234"));
+        let mut header = vec![0; 32];
+        header[..4].copy_from_slice(b"MDMP");
+        header[4..8].copy_from_slice(&0xa793u32.to_le_bytes());
+        header[8..12].copy_from_slice(&3u32.to_le_bytes());
+        header[12..16].copy_from_slice(&32u32.to_le_bytes());
+        assert!(minidump_header(&header, 68));
+        assert!(!minidump_header(&header, 67));
+        assert!(!minidump_header(&header[..4], 68));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn temp_and_deep_candidates_use_the_same_validation_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let temp = root.join("old.tmp");
+        let shader = root.join("0000a91d1234ABCD.nvph");
+        let dump = root.join("demo.exe.1234.dmp");
+        let invalid = root.join("demo.exe.1235.dmp");
+        let mut header = vec![0; 44];
+        header[..4].copy_from_slice(b"MDMP");
+        header[4..8].copy_from_slice(&0xa793u32.to_le_bytes());
+        header[8..12].copy_from_slice(&1u32.to_le_bytes());
+        header[12..16].copy_from_slice(&32u32.to_le_bytes());
+        write_age(&temp, b"temporary", 3);
+        write_age(&shader, b"shader", 3);
+        write_age(&dump, &header, 15);
+        write_age(&invalid, b"not a minidump", 15);
+        for (path, kind) in [
+            (&temp, SourceKind::Temp),
+            (&shader, SourceKind::NvidiaShader),
+            (&dump, SourceKind::CrashReport),
+        ] {
+            let report = review(root, kind, &[], &AtomicBool::new(false));
+            let candidate = report
+                .rows
+                .iter()
+                .find(|row| &row.path == path)
+                .and_then(Row::candidate)
+                .unwrap();
+            let sources = [Source {
+                root: root.into(),
+                kind,
+                label: "Тест",
+            }];
+            assert!(recheck(candidate, &sources, &[]).is_ok());
+            assert!(recheck(candidate, &sources, std::slice::from_ref(path)).is_err());
+            let now = SystemTime::now();
+            let handle = File::options().write(true).open(path).unwrap();
+            handle
+                .set_times(FileTimes::new().set_accessed(now))
+                .unwrap();
+            assert!(recheck(candidate, &sources, &[]).is_err());
+            drop(handle);
+            assert!(
+                recheck(candidate, &sources, &[]).is_ok(),
+                "access time changes during preview on Windows"
+            );
+            File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(now))
+                .unwrap();
+            assert!(recheck(candidate, &sources, &[]).is_err());
+        }
+        let report = review(root, SourceKind::CrashReport, &[], &AtomicBool::new(false));
+        assert_eq!(status(&report, "demo.exe.1235.dmp"), Status::Skipped);
     }
 
     #[test]

@@ -27,8 +27,9 @@ pub(crate) struct Rule {
     pub reason: String,
 }
 
-pub(crate) fn current() -> Vec<Rule> {
-    load_rules(include_str!("../rules/cache.toml"))
+pub(crate) fn current() -> &'static [Rule] {
+    static CATALOG: std::sync::OnceLock<Vec<Rule>> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| load_rules(include_str!("../rules/cache.toml")))
 }
 
 fn load_rules(text: &str) -> Vec<Rule> {
@@ -62,7 +63,8 @@ impl Rule {
         use crate::platform::SourceKind;
         matches!(
             (self.source.as_str(), source),
-            ("chromium", SourceKind::Chromium) | ("firefox", SourceKind::Firefox)
+            ("chromium", SourceKind::Chromium | SourceKind::ChromiumApp)
+                | ("firefox", SourceKind::Firefox)
         )
     }
 

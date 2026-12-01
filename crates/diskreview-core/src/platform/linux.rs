@@ -1,4 +1,4 @@
-use super::Identity;
+use super::{Identity, Source, SourceKind};
 use directories::BaseDirs;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
@@ -39,6 +39,21 @@ pub fn firefox_locations(base: &BaseDirs, deep: bool) -> Vec<PathBuf> {
         ]);
     }
     roots
+}
+
+pub fn deep_cleanup_sources(base: &BaseDirs) -> [Source; 2] {
+    [
+        Source {
+            root: base.config_dir().join("discord/Cache/Cache_Data"),
+            label: "Discord",
+            kind: SourceKind::ChromiumApp,
+        },
+        Source {
+            root: base.config_dir().join("discordcanary/Cache/Cache_Data"),
+            label: "Discord Canary",
+            kind: SourceKind::ChromiumApp,
+        },
+    ]
 }
 
 pub fn local_path(_: &Path) -> bool {

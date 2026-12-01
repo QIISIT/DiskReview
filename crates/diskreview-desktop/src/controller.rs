@@ -1,8 +1,12 @@
-use crate::{AppWindow, ChartRow, DisplayRow, PlanRow, ServiceRow, SystemRow};
+use crate::{
+    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, PlanRow, RegistryRow, ServiceRow,
+    SystemRow,
+};
 use diskreview_core::{
     inventory::{self, Inventory},
     maintenance::{self, Action, Component, Service, ServiceList},
     operations::{self, Batch, Outcome},
+    registry_cleanup::{self, RegistryEntry},
     scan::{self, Candidate, Category, Depth, Report, Row, Status},
     state::{Appearance, State},
 };
@@ -17,10 +21,13 @@ use std::thread;
 use std::time::Duration;
 
 const PAGE: usize = 80;
+type RegistryScan = Result<Vec<RegistryEntry>, String>;
 
 enum Event {
     Progress(String),
-    Scanned(Report, Depth),
+    Scanned(Report, Depth, Option<RegistryScan>),
+    RegistryScanned(RegistryScan),
+    RegistryApplied(Result<String, String>, RegistryScan),
     InventoryUpdated(Inventory),
     Services(Result<ServiceList, String>),
     MaintenanceResult(Result<String, maintenance::Failure>, Option<String>),
@@ -46,7 +53,11 @@ struct Controller {
     inventory_selected: Option<usize>,
     services: Option<ServiceList>,
     chart_groups: Vec<FileGroup>,
+    cleanup_groups: Vec<FileGroup>,
     result_group: Option<FileGroup>,
+    registry_entries: Vec<RegistryEntry>,
+    registry_marked: BTreeSet<usize>,
+    registry_backups: Vec<PathBuf>,
     pending: Option<Action>,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
@@ -97,6 +108,7 @@ pub fn connect(window: &AppWindow) {
     });
     controller.refresh_results(window);
     controller.refresh_journal(window);
+    controller.refresh_registry(window);
 
     let shared = Rc::new(RefCell::new(controller));
     let weak = window.as_weak();
@@ -206,6 +218,7 @@ pub fn connect(window: &AppWindow) {
                 3 if window.get_settings_tab() == 3 => controller.start_services(&window),
                 4 => controller.refresh_journal(&window),
                 6 | 7 => controller.refresh_inventory(&window),
+                9 => controller.refresh_registry(&window),
                 _ => {}
             }
         }
@@ -223,8 +236,79 @@ pub fn connect(window: &AppWindow) {
                 window.set_query("".into());
                 window.set_filter(0);
                 window.set_section(1);
+                window.set_cleanup_files(true);
                 ctrl.refresh_results(&window);
             }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_cleanup_category_mark(move |id, chosen| {
+        if let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) {
+            let mut ctrl = app.borrow_mut();
+            if ctrl.job.is_none()
+                && let Some(&group) = ctrl.cleanup_groups.get(id)
+            {
+                ctrl.mark_candidates(Some(group), chosen);
+                ctrl.refresh_results(&window);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_cleanup_category_files(move |id| {
+        if let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) {
+            let mut ctrl = app.borrow_mut();
+            if let Some(&group) = ctrl.cleanup_groups.get(id) {
+                ctrl.result_group = Some(group);
+                ctrl.page = 0;
+                window.set_query("".into());
+                window.set_filter(1);
+                window.set_cleanup_files(true);
+                ctrl.refresh_results(&window);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_registry_scan(move || {
+        if let Some(window) = weak.upgrade() {
+            let mut ctrl = app.borrow_mut();
+            if ctrl.job.is_none() && window.get_native_windows() && window.get_section() == 9 {
+                ctrl.launch(
+                    &window,
+                    "Проверяем пути запуска…",
+                    |_, _| Event::RegistryScanned(registry_cleanup::scan()),
+                );
+                window.set_cancelable(false);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_registry_mark(move |id, chosen| {
+        if let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) {
+            let mut ctrl = app.borrow_mut();
+            if ctrl.job.is_none() && id < ctrl.registry_entries.len() {
+                if chosen {
+                    ctrl.registry_marked.insert(id);
+                } else {
+                    ctrl.registry_marked.remove(&id);
+                }
+                ctrl.render_registry(&window);
+            }
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_registry_apply(move |restore| {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().apply_registry(&window, restore);
         }
     });
 
@@ -235,6 +319,8 @@ pub fn connect(window: &AppWindow) {
             let mut ctrl = app.borrow_mut();
             ctrl.result_group = None;
             ctrl.page = 0;
+            window.set_query("".into());
+            window.set_filter(0);
             ctrl.refresh_results(&window);
         }
     });
@@ -301,11 +387,8 @@ pub fn connect(window: &AppWindow) {
         if let Some(window) = weak.upgrade() {
             let mut ctrl = app.borrow_mut();
             if ctrl.job.is_none() {
-                if chosen {
-                    ctrl.select_all_candidates();
-                } else {
-                    ctrl.marked.clear();
-                }
+                let group = ctrl.result_group.filter(|_| window.get_cleanup_files());
+                ctrl.mark_candidates(group, chosen);
                 ctrl.refresh_results(&window);
             }
         }
@@ -387,7 +470,11 @@ pub fn connect(window: &AppWindow) {
     window.window().on_close_requested(move || {
         if let Some(window) = weak.upgrade() {
             if window.get_busy() {
-                window.invoke_stop_requested();
+                if window.get_cancelable() {
+                    window.invoke_stop_requested();
+                } else {
+                    window.set_status("Дождитесь завершения операции с реестром.".into());
+                }
                 return slint::CloseRequestResponse::KeepWindowShown;
             }
             window.invoke_update_closing();
@@ -665,7 +752,11 @@ impl Controller {
                         "Проверяем {source} · записей: {entries}"
                     )));
                 });
-                Event::Scanned(report, depth)
+                let registry = (cfg!(target_os = "windows")
+                    && depth == Depth::Deep
+                    && !stop.load(Ordering::Relaxed))
+                .then(registry_cleanup::scan);
+                Event::Scanned(report, depth, registry)
             },
         );
     }
@@ -684,6 +775,107 @@ impl Controller {
                 }))
             },
         );
+    }
+
+    fn apply_registry(&mut self, window: &AppWindow, backup_index: i32) {
+        if self.job.is_some() || !window.get_native_windows() || window.get_section() != 9 {
+            return;
+        }
+        let selected: Vec<_> = self
+            .registry_marked
+            .iter()
+            .filter_map(|&index| self.registry_entries.get(index).cloned())
+            .collect();
+        let backup = usize::try_from(backup_index)
+            .ok()
+            .and_then(|id| self.registry_backups.get(id))
+            .cloned();
+        if (backup_index >= 0 && backup.is_none()) || (backup_index < 0 && selected.is_empty()) {
+            return;
+        }
+        self.launch(
+            window,
+            "Выполняем операцию с реестром…",
+            move |_, _| {
+                let result = if let Some(path) = backup {
+                    registry_cleanup::restore(&path).map(|result| {
+                        registry_summary(
+                            format!(
+                                "Восстановлено: {} · пропущено: {}",
+                                result.restored, result.skipped
+                            ),
+                            result.notes,
+                        )
+                    })
+                } else {
+                    registry_cleanup::clean(&selected).map(|result| {
+                        registry_summary(
+                            format!(
+                                "Удалено: {} · пропущено: {}",
+                                result.removed, result.skipped
+                            ),
+                            result.notes,
+                        )
+                    })
+                };
+                Event::RegistryApplied(result, registry_cleanup::scan())
+            },
+        );
+        window.set_cancelable(false);
+    }
+
+    fn accept_registry(&mut self, window: &AppWindow, result: RegistryScan) {
+        self.registry_marked.clear();
+        self.registry_entries.clear();
+        let message = match result {
+            Ok(entries) => {
+                self.registry_entries = entries;
+                if self.registry_entries.is_empty() {
+                    "Устаревшие пути запуска не найдены.".to_owned()
+                } else {
+                    format!(
+                        "Записей к проверке: {}. Отметьте нужные позиции.",
+                        self.registry_entries.len()
+                    )
+                }
+            }
+            Err(error) => format!("Реестр не удалось прочитать. {error}"),
+        };
+        window.set_registry_message(message.into());
+        self.refresh_registry(window);
+    }
+
+    fn refresh_registry(&mut self, window: &AppWindow) {
+        if window.get_native_windows() {
+            let backups = registry_cleanup::list_backups().unwrap_or_default();
+            if backups != self.registry_backups {
+                self.registry_backups = backups;
+                window.set_registry_backups(model(self.registry_backups.iter().map(|path| {
+                    path.file_name().map_or_else(SharedString::default, |name| {
+                        name.to_string_lossy().as_ref().into()
+                    })
+                })));
+                window.set_registry_backup_index(if self.registry_backups.is_empty() {
+                    -1
+                } else {
+                    0
+                });
+            }
+            self.render_registry(window);
+        }
+    }
+
+    fn render_registry(&self, window: &AppWindow) {
+        window.set_registry_count(self.registry_marked.len() as i32);
+        window.set_registry_total(self.registry_entries.len() as i32);
+        window.set_registry_rows(model(self.registry_entries.iter().enumerate().map(
+            |(id, row)| RegistryRow {
+                id: id as i32,
+                name: row.name.as_str().into(),
+                path: path_text(Some(&row.path)),
+                chosen: self.registry_marked.contains(&id),
+            },
+        )));
     }
 
     fn start_services(&mut self, window: &AppWindow) {
@@ -840,6 +1032,7 @@ impl Controller {
             return;
         }
         self.job = Some(Job { stop, events });
+        window.set_cancelable(true);
         window.set_busy(true);
         window.set_status(label.into());
     }
@@ -855,7 +1048,7 @@ impl Controller {
                         window.set_status(message.into());
                     }
                 }
-                Ok(Event::Scanned(mut report, depth)) => {
+                Ok(Event::Scanned(mut report, depth, registry)) => {
                     report
                         .rows
                         .sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
@@ -871,17 +1064,16 @@ impl Controller {
                     self.result_group = None;
                     self.marked.clear();
                     if !partial {
-                        self.select_all_candidates();
+                        self.mark_candidates(None, true);
                     }
-                    let count = if partial {
-                        self.report.as_ref().map_or(0, |report| {
-                            (0..report.rows.len())
-                                .filter(|&id| self.candidate(id).is_some())
-                                .count()
-                        })
-                    } else {
-                        self.marked.len()
-                    };
+                    let count = self.report.as_ref().map_or(0, |report| {
+                        (0..report.rows.len())
+                            .filter(|&id| self.candidate(id).is_some())
+                            .count()
+                    });
+                    if let Some(registry) = registry {
+                        self.accept_registry(window, registry);
+                    }
                     let mode = if depth == Depth::Quick {
                         "Быстрая очистка"
                     } else {
@@ -911,8 +1103,29 @@ impl Controller {
                     window.set_filter(if count > 0 { 1 } else { 0 });
                     window.set_busy(false);
                     window.set_section(1);
+                    window.set_cleanup_files(false);
                     self.refresh_journal(window);
                     self.refresh_results(window);
+                    return;
+                }
+                Ok(Event::RegistryScanned(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    self.accept_registry(window, result);
+                    window.set_status("Проверка реестра завершена.".into());
+                    return;
+                }
+                Ok(Event::RegistryApplied(result, scan)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    self.accept_registry(window, scan);
+                    let message = result.unwrap_or_else(|error| {
+                        format!("Операция с реестром не завершена. {error}")
+                    });
+                    window.set_registry_message(message.as_str().into());
+                    self.maintenance_notes.push(message.clone());
+                    self.refresh_journal(window);
+                    window.set_status(message.into());
                     return;
                 }
                 Ok(Event::Cleaned(result)) => {
@@ -1170,7 +1383,14 @@ impl Controller {
         if let Some(problem) = first_problem {
             summary.push_str(&format!(". {problem}"));
         }
-        if window.get_section() == 5 && can_retry {
+        if let Some(reason) = batch.pause_reason {
+            summary.push_str(&format!(". {reason}"));
+            can_retry = true;
+        }
+        if batch.stopped && !self.marked.is_empty() {
+            summary.push_str(&format!(" В плане осталось файлов: {}.", self.marked.len()));
+        }
+        if window.get_section() == 5 && can_retry && !self.marked.is_empty() {
             window.set_cleanup_message(summary.into());
             window.set_status("Оставшиеся файлы можно перенести повторно.".into());
         } else {
@@ -1241,11 +1461,28 @@ impl Controller {
         (self.status(row) == Status::Cache).then_some(candidate)
     }
 
-    fn select_all_candidates(&mut self) {
-        if let Some(report) = &self.report {
-            self.marked = (0..report.rows.len())
-                .filter(|&id| self.candidate(id).is_some())
+    fn mark_candidates(&mut self, group: Option<FileGroup>, chosen: bool) {
+        if !chosen && group.is_none() {
+            self.marked.clear();
+        } else if let Some(report) = &self.report {
+            let ids: Vec<_> = report
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(id, row)| {
+                    group.map_or(!chosen || row.category != Category::CrashReports, |group| {
+                        group == file_group(row)
+                    }) && self.candidate(*id).is_some()
+                })
+                .map(|(id, _)| id)
                 .collect();
+            for id in ids {
+                if chosen {
+                    self.marked.insert(id);
+                } else {
+                    self.marked.remove(&id);
+                }
+            }
         }
     }
 
@@ -1372,6 +1609,9 @@ impl Controller {
         if window.get_section() == 8 {
             self.refresh_chart(window);
         }
+        if window.get_section() == 1 {
+            self.refresh_cleanup_categories(window);
+        }
         let rows = self
             .report
             .as_ref()
@@ -1428,7 +1668,7 @@ impl Controller {
             name: display_name(row).into(),
             size: size_text(row.size).into(),
             source: row.source.into(),
-            status: kind.label().into(),
+            status: file_status(row, kind).into(),
             kind: kind_id(kind),
             marked: self.marked.contains(&id),
             can_choose: window.get_section() == 1
@@ -1444,6 +1684,29 @@ impl Controller {
         window.set_has_previous(self.page > 0);
         window.set_has_next(self.page + 1 < pages);
         self.refresh_detail(window);
+    }
+
+    fn refresh_cleanup_categories(&mut self, window: &AppWindow) {
+        let mut groups = BTreeMap::<FileGroup, (usize, usize, u64)>::new();
+        if let Some(report) = &self.report {
+            for (id, row) in report.rows.iter().enumerate() {
+                if self.candidate(id).is_some() {
+                    let (count, chosen, bytes) = groups.entry(file_group(row)).or_default();
+                    *count += 1;
+                    *chosen += usize::from(self.marked.contains(&id));
+                    *bytes = bytes.saturating_add(row.size);
+                }
+            }
+        }
+        self.cleanup_groups = groups.keys().copied().collect();
+        window.set_cleanup_categories(model(groups.into_iter().enumerate().map(
+            |(id, (group, (count, chosen, bytes)))| CleanupCategoryRow {
+                id: id as i32,
+                name: group_name(group).into(),
+                summary: format!("Выбрано {chosen} из {count} · всего {}", size_text(bytes)).into(),
+                chosen: count == chosen,
+            },
+        )));
     }
 
     fn refresh_chart(&mut self, window: &AppWindow) {
@@ -1504,7 +1767,7 @@ impl Controller {
         window.set_detail_name(display_name(row).into());
         window.set_detail_path(row.path.to_string_lossy().as_ref().into());
         let status = self.status(row);
-        window.set_detail_status(status.label().into());
+        window.set_detail_status(file_status(row, status).into());
         window.set_detail_kind(kind_id(status));
         window.set_detail_reason(
             if excluded {
@@ -1554,6 +1817,16 @@ fn kind_id(status: Status) -> i32 {
     }
 }
 
+fn file_status(row: &Row, status: Status) -> &'static str {
+    if status == Status::Cache
+        && matches!(row.category, Category::Temporary | Category::CrashReports)
+    {
+        "Можно перенести"
+    } else {
+        status.label()
+    }
+}
+
 fn model<T: Clone + 'static>(rows: impl Iterator<Item = T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(rows.collect::<Vec<_>>()))
 }
@@ -1572,8 +1845,18 @@ fn group_name((category, source): FileGroup) -> String {
         Category::WebCache => format!("Веб-кэш · {source}"),
         Category::CodeCache => format!("Кэш кода · {source}"),
         Category::Temporary => "Временные файлы".into(),
+        Category::ApplicationCache => format!("Кэш программы · {source}"),
+        Category::CrashReports => "Дампы сбоев · Windows".into(),
         Category::Other => source.into(),
     }
+}
+
+fn registry_summary(mut heading: String, notes: Vec<String>) -> String {
+    for note in notes.into_iter().take(2) {
+        heading.push_str("\n");
+        heading.push_str(&note);
+    }
+    heading
 }
 
 fn display_name(row: &Row) -> String {

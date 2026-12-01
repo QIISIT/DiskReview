@@ -8,6 +8,7 @@ pub mod maintenance;
 pub mod operations;
 mod platform;
 mod recycle;
+pub mod registry_cleanup;
 mod rules;
 pub mod scan;
 pub mod state;
