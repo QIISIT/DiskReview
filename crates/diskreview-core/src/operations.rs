@@ -49,9 +49,9 @@ pub fn clean(
     let mut state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
     let apps: BTreeSet<_> = items.iter().filter_map(|item| item.browser).collect();
-    ensure_cache_apps_closed(&apps)?;
     let interval = Duration::from_secs(1);
-    let mut next_check = Instant::now() + interval;
+    let mut last_probe = None;
+    let mut running = Ok(BTreeSet::new());
     let (sources, _) = platform::sources(true);
     Ok(execute(
         &mut state,
@@ -59,16 +59,21 @@ pub fn clean(
         &sources,
         stop,
         |index, total| {
-            if !apps.is_empty() && Instant::now() >= next_check {
-                let remaining = items[index - 1..]
-                    .iter()
-                    .filter_map(|item| item.browser)
-                    .collect();
-                ensure_cache_apps_closed(&remaining)?;
-                next_check = Instant::now() + interval;
-            }
             progress(index, total);
-            Ok(())
+            let Some(app) = items[index - 1].browser else {
+                return Ok(());
+            };
+            if last_probe.is_none_or(|time: Instant| time.elapsed() >= interval) {
+                running = running_cache_apps(&apps);
+                last_probe = Some(Instant::now());
+            }
+            match &running {
+                Ok(apps) if apps.contains(app) => {
+                    Err(format!("Закройте {app} и повторите перенос."))
+                }
+                Ok(_) => Ok(()),
+                Err(reason) => Err(reason.clone()),
+            }
         },
         crate::recycle::put,
     ))
@@ -142,23 +147,27 @@ fn recheck_personal(file: &PersonalFile, exclusions: &[PathBuf]) -> io::Result<(
 }
 
 fn ensure_cache_apps_closed(apps: &BTreeSet<&str>) -> Result<(), String> {
-    if apps.is_empty() {
+    let running = running_cache_apps(apps)?;
+    if running.is_empty() {
         return Ok(());
+    }
+    Err(format!(
+        "Закройте следующие приложения и повторите перенос. {}",
+        running.into_iter().collect::<Vec<_>>().join(", ")
+    ))
+}
+
+fn running_cache_apps<'a>(apps: &BTreeSet<&'a str>) -> Result<BTreeSet<&'a str>, String> {
+    if apps.is_empty() {
+        return Ok(BTreeSet::new());
     }
     let processes = platform::process_names()
         .map_err(|error| format!("Не удалось проверить, закрыты ли приложения. {error}"))?;
-    let running: Vec<_> = apps
+    Ok(apps
         .iter()
         .copied()
         .filter(|app| processes.iter().any(|name| is_cache_app_process(app, name)))
-        .collect();
-    if !running.is_empty() {
-        return Err(format!(
-            "Закройте следующие приложения и повторите перенос. {}",
-            running.join(", ")
-        ));
-    }
-    Ok(())
+        .collect())
 }
 
 fn is_cache_app_process(app: &str, name: &str) -> bool {
@@ -190,15 +199,15 @@ fn execute(
     mut move_to_trash: impl FnMut(&Path) -> io::Result<()>,
 ) -> Batch {
     let mut batch = Batch::default();
+    let mut deferred = BTreeSet::new();
     for (index, candidate) in items.iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             batch.stopped = true;
             break;
         }
         if let Err(reason) = progress(index + 1, items.len()) {
-            batch.stopped = true;
-            batch.pause_reason = Some(reason);
-            break;
+            deferred.insert(reason);
+            continue;
         }
         let item = process(
             state,
@@ -213,6 +222,9 @@ fn execute(
             batch.moved_bytes = batch.moved_bytes.saturating_add(candidate.size);
         }
         batch.items.push(item);
+    }
+    if !deferred.is_empty() {
+        batch.pause_reason = Some(deferred.into_iter().collect::<Vec<_>>().join(" "));
     }
     batch
 }
@@ -516,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn app_reopening_pauses_without_touching_the_rest_of_the_plan() {
+    fn running_app_defers_its_file_and_continues_the_rest_of_the_plan() {
         let (_first_dir, mut state, first_source, first) = fixture();
         let (_second_dir, _second_state, second_source, second) = fixture();
         let items = [first, second];
@@ -527,7 +539,7 @@ mod tests {
             &sources,
             &AtomicBool::new(false),
             |index, _| {
-                if index == 2 {
+                if index == 1 {
                     Err("Приложение снова запущено.".into())
                 } else {
                     Ok(())
@@ -535,15 +547,16 @@ mod tests {
             },
             |path| fs::remove_file(path),
         );
-        assert!(batch.stopped);
+        assert!(!batch.stopped);
         assert_eq!(
             batch.pause_reason.as_deref(),
             Some("Приложение снова запущено.")
         );
         assert_eq!(batch.items.len(), 1);
         assert_eq!(batch.items[0].outcome, Outcome::Moved);
+        assert_eq!(batch.items[0].path, items[1].path());
         assert_eq!(state.journal().unwrap().len(), 1);
-        assert!(items[1].path().exists());
+        assert!(items[0].path().exists());
     }
 
     #[test]

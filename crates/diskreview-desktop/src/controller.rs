@@ -1383,11 +1383,12 @@ impl Controller {
         if let Some(problem) = first_problem {
             summary.push_str(&format!(". {problem}"));
         }
+        let deferred = batch.pause_reason.is_some();
         if let Some(reason) = batch.pause_reason {
             summary.push_str(&format!(". {reason}"));
             can_retry = true;
         }
-        if batch.stopped && !self.marked.is_empty() {
+        if (batch.stopped || deferred) && !self.marked.is_empty() {
             summary.push_str(&format!(" В плане осталось файлов: {}.", self.marked.len()));
         }
         if window.get_section() == 5 && can_retry && !self.marked.is_empty() {
