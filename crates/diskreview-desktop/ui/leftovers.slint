@@ -1,0 +1,48 @@
+import { ListView } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+
+export struct LeftoverRow {
+    id: int,
+    location: string,
+    is-folder: bool,
+}
+
+export component LeftoverReview inherits VerticalLayout {
+    in property <string> name;
+    in property <string> notes;
+    in property <[LeftoverRow]> entries;
+    callback back();
+    callback open(int);
+
+    spacing: 10px;
+    Text { text: root.name; color: Colors.ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
+    Text {
+        text: root.entries.length > 0 ? "Эти расположения сохранились после удаления. Они могут содержать настройки и данные приложения." :
+              "В проверенных расположениях остатки не найдены.";
+        color: Colors.mute; wrap: word-wrap;
+    }
+    if root.notes != "" : Text { text: root.notes; color: Colors.mute; wrap: word-wrap; }
+    ListView {
+        vertical-stretch: 1;
+        for item in root.entries : Rectangle {
+            height: line.preferred-height + 6px;
+            background: Colors.panel;
+            line := HorizontalLayout {
+                spacing: 10px; padding: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: item.is-folder ? "Папка" : "Реестр"; color: Colors.ink; font-weight: 700; }
+                    Text { text: item.location; color: Colors.mute; wrap: char-wrap; }
+                }
+                if item.is-folder : Action {
+                    label: "Открыть папку";
+                    clicked => { root.open(item.id); }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        Action { label: "К приложениям"; clicked => { root.back(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

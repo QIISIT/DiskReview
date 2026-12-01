@@ -156,13 +156,23 @@ pub(crate) fn open_physical(root: &RegKey, name: &str) -> io::Result<RegKey> {
 fn locations() -> Result<(Vec<PathBuf>, PathBuf), String> {
     let base = BaseDirs::new().ok_or("Локальный профиль Windows недоступен.")?;
     let data = base.data_local_dir();
-    let mut roots = vec![data.join("Programs")];
+    Ok((
+        program_roots(),
+        data.join("DiskReview").join("registry-backups"),
+    ))
+}
+
+pub(crate) fn program_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(base) = BaseDirs::new() {
+        roots.push(base.data_local_dir().join("Programs"));
+    }
     roots.extend(
         [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
             .iter()
             .filter_map(known_folder),
     );
-    Ok((roots, data.join("DiskReview").join("registry-backups")))
+    roots
 }
 
 pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {

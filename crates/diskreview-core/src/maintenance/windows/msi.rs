@@ -1,4 +1,4 @@
-use super::{system_dir, wide};
+use super::{Removal, system_dir, wide};
 use crate::inventory::MsiProduct;
 use crate::platform;
 use regex::Regex;
@@ -170,7 +170,7 @@ impl Drop for MsiHandle {
     }
 }
 
-fn package_image(product: &MsiProduct) -> bool {
+pub(super) fn package_image(product: &MsiProduct) -> bool {
     if !platform::valid_path(&product.image)
         || !product
             .image
@@ -431,17 +431,17 @@ fn close_verified_windows(product: &MsiProduct, resource: &Path, stop: &AtomicBo
     false
 }
 
-pub fn uninstall(
+pub(super) fn uninstall(
     product: &MsiProduct,
     retry: bool,
     stop: &AtomicBool,
     mut progress: impl FnMut(&str),
-) -> Result<String, String> {
+) -> Result<Removal, String> {
     if !registered(product) {
         return Err("Не удалось подтвердить выбранную запись Windows Installer.".into());
     }
     if stop.load(Ordering::Relaxed) {
-        return Ok("Удаление отменено до запуска.".into());
+        return Ok(Removal::unconfirmed("Удаление отменено до запуска."));
     }
     let (mut status, locked) = uninstall_once(product)?;
     if retry
@@ -457,7 +457,9 @@ pub fn uninstall(
             );
         }
         if stop.load(Ordering::Relaxed) {
-            return Ok("Программа закрыта. Повтор удаления отменён.".into());
+            return Ok(Removal::unconfirmed(
+                "Программа закрыта. Повтор удаления отменён.",
+            ));
         }
         if !registered(product) {
             return Err("Запись установки изменилась. Обновите список.".into());
@@ -466,16 +468,19 @@ pub fn uninstall(
         status = uninstall_once(product)?.0;
     }
     match status {
-        0 if product_text(&product.code, "ProductName").0 == 1605 => Ok(format!(
-            "Удаление {} подтверждено Windows Installer.",
-            product.name
+        0 if product_text(&product.code, "ProductName").0 == 1605 => Ok(Removal::verified(
+            format!("Удаление {} подтверждено Windows Installer.", product.name),
         )),
-        0 => Ok("Установщик завершился. Исчезновение записи установки ещё не подтверждено.".into()),
-        1602 => Ok("Удаление отменено в Windows Installer.".into()),
+        0 => Ok(Removal::unconfirmed(
+            "Установщик завершился. Исчезновение записи установки ещё не подтверждено.",
+        )),
+        1602 => Ok(Removal::unconfirmed(
+            "Удаление отменено в Windows Installer.",
+        )),
         1618 => Err("Windows Installer занят другой операцией.".into()),
-        1641 | 3010 => {
-            Ok("Windows Installer завершил операцию. Windows требует перезагрузку.".into())
-        }
+        1641 | 3010 => Ok(Removal::unconfirmed(
+            "Windows Installer завершил операцию. Windows требует перезагрузку.",
+        )),
         code => Err(format!("Windows Installer завершился с кодом {code}.")),
     }
 }

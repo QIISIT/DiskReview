@@ -6,6 +6,8 @@ import { CustomRules, CustomRuleRow } from "custom-rules.slint";
 export { CustomRuleRow }
 import { StartupManager, StartupRow } from "startup.slint";
 export { StartupRow }
+import { LeftoverRow, LeftoverReview } from "leftovers.slint";
+export { LeftoverRow }
 import { ScanSchedule } from "schedule.slint";
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
@@ -263,6 +265,12 @@ export component AppWindow inherits Window {
     in property <string> operation-title;
     in property <string> operation-message;
     in property <bool> operation-can-retry;
+    in property <bool> operation-has-leftovers;
+    in property <bool> has-leftover-report;
+    in property <[LeftoverRow]> leftover-entries;
+    in property <string> leftover-app;
+    in property <string> leftover-notes;
+    callback leftover_location(int);
     callback operation_retry();
     callback show_operation_result();
     show_operation_result => { operation_popup.show(); }
@@ -344,7 +352,7 @@ export component AppWindow inherits Window {
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
-                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : "Журнал";
+                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
@@ -367,6 +375,11 @@ export component AppWindow inherits Window {
                     if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
                         label: "Оформление";
                         clicked => { root.settings_requested(5); }
+                    }
+                    if root.section == 6 && root.native-windows && root.has-leftover-report : Action {
+                        label: "Последние остатки";
+                        enabled: !root.busy;
+                        clicked => { root.section_requested(10); }
                     }
                     if (root.section == 6 || root.section == 7 || root.busy) && (!root.busy || root.cancelable) : Action {
                         label: root.busy ? "Остановить" : "Обновить";
@@ -839,6 +852,14 @@ export component AppWindow inherits Window {
                     cancelled => { root.cancel_maintenance(); }
                 }
 
+                if root.section == 10 && root.native-windows : LeftoverReview {
+                    name: root.leftover-app;
+                    notes: root.leftover-notes;
+                    entries: root.leftover-entries;
+                    back => { root.section_requested(6); }
+                    open(id) => { root.leftover_location(id); }
+                }
+
                 if root.section == 9 && root.native-windows : RegistryCleanup {
                     vertical-stretch: 1;
                     rows: root.registry-rows; chosen: root.registry-count; busy: root.busy;
@@ -976,8 +997,13 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Action {
                         label: "Понятно";
-                        primary: !root.operation-can-retry;
+                        primary: !root.operation-can-retry && !root.operation-has-leftovers;
                         clicked => { operation_popup.close(); }
+                    }
+                    if root.operation-has-leftovers : Action {
+                        label: "Посмотреть остатки";
+                        primary: true;
+                        clicked => { operation_popup.close(); root.section_requested(10); }
                     }
                     if root.operation-can-retry : Action {
                         label: "Запросить права администратора";

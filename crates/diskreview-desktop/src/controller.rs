@@ -1,6 +1,6 @@
 use crate::{
-    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, PlanRow, RegistryRow,
-    ServiceRow, SystemRow,
+    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, PlanRow,
+    RegistryRow, ServiceRow, SystemRow,
 };
 use diskreview_core::{
     custom_rules::CustomRule,
@@ -31,7 +31,10 @@ enum Event {
     RegistryApplied(Result<String, String>, RegistryScan),
     InventoryUpdated(Inventory),
     Services(Result<ServiceList, String>),
-    MaintenanceResult(Result<String, maintenance::Failure>, Option<String>),
+    MaintenanceResult(
+        Result<maintenance::Outcome, maintenance::Failure>,
+        Option<String>,
+    ),
     Maintained(Option<Inventory>),
     Cleaned(Result<Batch, String>),
 }
@@ -63,6 +66,7 @@ struct Controller {
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
     maintenance_notes: Vec<String>,
+    leftovers: Option<maintenance::LeftoverReport>,
     page: usize,
     job: Option<Job>,
     instance: Option<crate::instance::Instance>,
@@ -607,6 +611,23 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
 
     let app = shared.clone();
     let weak = window.as_weak();
+    window.on_leftover_location(move |id| {
+        let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) else {
+            return;
+        };
+        let controller = app.borrow();
+        if let Some(maintenance::Leftover::Folder(path)) = controller
+            .leftovers
+            .as_ref()
+            .and_then(|report| report.entries.get(id))
+            && let Err(error) = maintenance::open_leftover_folder(path)
+        {
+            window.set_status(format!("Папка недоступна: {error}").into());
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
     window.on_inventory_uninstall(move || {
         if let Some(window) = weak.upgrade() {
             let mut ctrl = app.borrow_mut();
@@ -1050,6 +1071,7 @@ impl Controller {
         if window.get_section() == 5 {
             window.set_cleanup_message(message.into());
         } else {
+            window.set_operation_has_leftovers(false);
             window.set_operation_title("Перенос в корзину".into());
             window.set_operation_message(message.into());
             window.set_operation_can_retry(false);
@@ -1075,7 +1097,7 @@ impl Controller {
                     Action::Service { .. } => Some("Изменение службы".into()),
                     _ => None,
                 };
-                let result = maintenance::perform(action, stop, |message| {
+                let result = maintenance::perform_with_review(action, stop, |message| {
                     let _ = send.try_send(Event::Progress(message.into()));
                 });
                 let refresh = refresh && result.is_ok() && !stop.load(Ordering::Relaxed);
@@ -1083,6 +1105,25 @@ impl Controller {
                 Event::Maintained(refresh.then(|| inventory::read(stop, |_| {})))
             },
         );
+    }
+
+    fn show_leftovers(window: &AppWindow, report: &maintenance::LeftoverReport) {
+        window.set_has_leftover_report(true);
+        window.set_leftover_app(report.name.as_str().into());
+        window.set_leftover_notes(report.notes.join("\n").into());
+        window.set_leftover_entries(model(report.entries.iter().enumerate().map(
+            |(id, entry)| {
+                let (location, is_folder) = match entry {
+                    maintenance::Leftover::Folder(path) => (path_text(Some(path)), true),
+                    maintenance::Leftover::Registry(key) => (key.as_str().into(), false),
+                };
+                LeftoverRow {
+                    id: id as i32,
+                    location,
+                    is_folder,
+                }
+            },
+        )));
     }
 
     fn confirm(
@@ -1303,8 +1344,16 @@ impl Controller {
                     return;
                 }
                 Ok(Event::MaintenanceResult(result, title)) => {
+                    window.set_operation_has_leftovers(false);
                     let (message, retry) = match result {
-                        Ok(message) => (message, None),
+                        Ok(outcome) => {
+                            if let Some(report) = outcome.leftovers {
+                                Self::show_leftovers(window, &report);
+                                self.leftovers = Some(report);
+                                window.set_operation_has_leftovers(true);
+                            }
+                            (outcome.message, None)
+                        }
                         Err(failure) => (
                             failure.message,
                             failure

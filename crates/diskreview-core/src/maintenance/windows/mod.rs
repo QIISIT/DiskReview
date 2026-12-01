@@ -1,4 +1,4 @@
-use super::{Action, Failure, Mode, Service, ServiceList};
+use super::{Action, Failure, Mode, Outcome, Service, ServiceList};
 use crate::state::State;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
@@ -17,9 +17,9 @@ use windows_sys::Win32::System::Threading::{
 use winreg::{RegKey, enums::*};
 
 mod components;
+mod leftovers;
 mod msi;
 mod service_list;
-pub(super) use msi::uninstall;
 pub(crate) use msi::valid_product;
 
 pub fn wide(text: &OsStr) -> Vec<u16> {
@@ -240,13 +240,49 @@ fn system_command(exe: &Path, arg: Option<&str>) -> Result<String, String> {
     Ok("Открыт системный инструмент Windows.".into())
 }
 
+#[derive(Debug)]
+pub(super) struct Removal {
+    message: String,
+    verified: bool,
+}
+
+impl Removal {
+    fn verified(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            verified: true,
+        }
+    }
+
+    fn unconfirmed(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            verified: false,
+        }
+    }
+
+    fn review(self, plan: leftovers::ReviewPlan) -> Outcome {
+        Outcome {
+            message: self.message,
+            leftovers: self.verified.then(|| plan.collect()),
+        }
+    }
+}
+
+pub(super) fn open_leftover_folder(path: &Path) -> io::Result<()> {
+    leftovers::open_folder(path)
+}
+
 pub fn perform(
     action: Action,
     stop: &AtomicBool,
     progress: impl FnMut(&str),
-) -> Result<String, Failure> {
+) -> Result<Outcome, Failure> {
     if stop.load(Ordering::Relaxed) {
-        return Ok("Операция отменена до запуска.".into());
+        return Ok(Outcome {
+            message: "Операция отменена до запуска.".into(),
+            leftovers: None,
+        });
     }
     let result = match action {
         Action::Service { service, restore } => {
@@ -269,9 +305,14 @@ pub fn perform(
             component,
             elevated,
         } => {
-            return components::remove(component, elevated);
+            let plan = leftovers::ReviewPlan::component(component);
+            return components::remove(component, elevated).map(|result| result.review(plan));
         }
-        Action::Uninstall { product, retry } => uninstall(&product, retry, stop, progress),
+        Action::Uninstall { product, retry } => {
+            let plan = leftovers::ReviewPlan::msi(&product);
+            let result = msi::uninstall(&product, retry, stop, progress)?;
+            return Ok(result.review(plan));
+        }
         Action::InstalledApps => system_settings("ms-settings:appsfeatures"),
         Action::SystemProtection => {
             system_command(Path::new("SystemPropertiesProtection.exe"), None)
@@ -279,5 +320,10 @@ pub fn perform(
         Action::Storage => system_settings("ms-settings:storagesense"),
         Action::DiskCleanup => system_command(Path::new("cleanmgr.exe"), None),
     };
-    result.map_err(Failure::from)
+    result
+        .map(|message| Outcome {
+            message,
+            leftovers: None,
+        })
+        .map_err(Failure::from)
 }
