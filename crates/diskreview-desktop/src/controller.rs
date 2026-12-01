@@ -3,6 +3,7 @@ use crate::{
     ServiceRow, SystemRow,
 };
 use diskreview_core::{
+    custom_rules::CustomRule,
     inventory::{self, Inventory},
     maintenance::{self, Action, Component, Service, ServiceList},
     operations::{self, Batch, Outcome},
@@ -125,6 +126,62 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 controller.borrow_mut().poll(&window);
             }
         });
+
+    refresh_custom_rules(window, shared.borrow().state.as_ref());
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_custom_rule_add(move |folder, masks| {
+        let Some(window) = weak.upgrade() else {
+            return false;
+        };
+        let controller = app.borrow();
+        let result = controller
+            .state
+            .as_ref()
+            .ok_or_else(|| "Профиль недоступен.".to_owned())
+            .and_then(|state| {
+                CustomRule::new(PathBuf::from(folder.as_str().trim()), masks.as_str())
+                    .map_err(|error| error.to_string())
+                    .and_then(|rule| {
+                        state
+                            .add_custom_rule(rule)
+                            .map_err(|error| error.to_string())
+                    })
+            });
+        match result {
+            Ok(()) => {
+                refresh_custom_rules(&window, controller.state.as_ref());
+                window.set_custom_rule_status(
+                    "Правило сохранено. Запустите глубокую проверку.".into(),
+                );
+                true
+            }
+            Err(error) => {
+                window.set_custom_rule_status(error.into());
+                false
+            }
+        }
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_custom_rule_remove(move |folder| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let controller = app.borrow();
+        let Some(state) = &controller.state else {
+            return;
+        };
+        match state.remove_custom_rule(Path::new(folder.as_str())) {
+            Ok(()) => {
+                refresh_custom_rules(&window, Some(state));
+                window.set_custom_rule_status(
+                    "Правило удалено. Найденные ранее файлы по нему не будут перемещены.".into(),
+                );
+            }
+            Err(error) => window.set_custom_rule_status(error.to_string().into()),
+        }
+    });
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -763,17 +820,33 @@ impl Controller {
             },
             None => Vec::new(),
         };
+        let custom = match (&self.state, depth) {
+            (Some(state), Depth::Deep) => match state.custom_rules() {
+                Ok(rules) => rules,
+                Err(error) => {
+                    window.set_status(format!("Не удалось прочитать свои правила: {error}").into());
+                    return;
+                }
+            },
+            _ => Vec::new(),
+        };
         self.exclusions = exclusions.clone();
         self.refresh_exclusions(window);
         self.launch(
             window,
             "Ищем файлы для очистки…",
             move |stop, send| {
-                let report = scan::cleanup_scan(depth, &exclusions, stop, |source, entries| {
-                    let _ = send.try_send(Event::Progress(format!(
-                        "Проверяем {source} · записей: {entries}"
-                    )));
-                });
+                let report = scan::cleanup_scan_with_rules(
+                    depth,
+                    &exclusions,
+                    &custom,
+                    stop,
+                    |source, entries| {
+                        let _ = send.try_send(Event::Progress(format!(
+                            "Проверяем {source} · записей: {entries}"
+                        )));
+                    },
+                );
                 let registry = (cfg!(target_os = "windows")
                     && depth == Depth::Deep
                     && !stop.load(Ordering::Relaxed))
@@ -1565,7 +1638,7 @@ impl Controller {
                     } else if only_proven {
                         scan::preselect_for_cleanup(row.category, row.rule.as_deref())
                     } else {
-                        row.category != Category::CrashReports
+                        !matches!(row.category, Category::CrashReports | Category::Custom)
                     };
                     in_scope && self.candidate(*id).is_some()
                 })
@@ -1913,12 +1986,10 @@ fn kind_id(status: Status) -> i32 {
 }
 
 fn file_status(row: &Row, status: Status) -> &'static str {
-    if status == Status::Cache
-        && matches!(row.category, Category::Temporary | Category::CrashReports)
-    {
-        "Можно перенести"
-    } else {
-        status.label()
+    match (status, row.category) {
+        (Status::Cache, Category::Custom) => "Совпадает с маской",
+        (Status::Cache, Category::Temporary | Category::CrashReports) => "Можно перенести",
+        _ => status.label(),
     }
 }
 
@@ -1935,6 +2006,21 @@ fn file_group(row: &Row) -> FileGroup {
     (row.category, row.source)
 }
 
+fn refresh_custom_rules(window: &AppWindow, profile: Option<&State>) {
+    let Some(profile) = profile else {
+        return;
+    };
+    match profile.custom_rules() {
+        Ok(rules) => {
+            window.set_custom_rules(model(rules.iter().map(|rule| crate::CustomRuleRow {
+                folder: path_text(Some(rule.folder())),
+                masks: rule.masks().into(),
+            })))
+        }
+        Err(error) => window.set_custom_rule_status(error.to_string().into()),
+    }
+}
+
 fn group_name((category, source): FileGroup) -> String {
     match category {
         Category::WebCache => format!("Веб-кэш · {source}"),
@@ -1942,6 +2028,7 @@ fn group_name((category, source): FileGroup) -> String {
         Category::Temporary => "Временные файлы".into(),
         Category::ApplicationCache => format!("Кэш программы · {source}"),
         Category::CrashReports => "Дампы сбоев · Windows".into(),
+        Category::Custom => "По своим правилам".into(),
         Category::Other => source.into(),
     }
 }

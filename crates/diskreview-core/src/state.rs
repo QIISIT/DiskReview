@@ -333,6 +333,41 @@ impl State {
         Ok(())
     }
 
+    pub fn custom_rules(&self) -> Result<Vec<crate::custom_rules::CustomRule>> {
+        self.preference("custom_rules")?
+            .map_or_else(|| Ok(Vec::new()), |value| Ok(serde_json::from_str(&value)?))
+    }
+
+    pub fn add_custom_rule(&self, rule: crate::custom_rules::CustomRule) -> Result<()> {
+        let _lock = self.cleanup_lock()?;
+        let (sources, _) = crate::platform::sources(true);
+        if sources
+            .iter()
+            .any(|source| crate::custom_rules::overlap(&source.root, rule.folder()))
+        {
+            return Err("Папка пересекается со встроенным источником очистки.".into());
+        }
+        let mut rules = self.custom_rules()?;
+        if rules.len() >= crate::custom_rules::LIMIT {
+            return Err("Достигнут предел количества пользовательских правил.".into());
+        }
+        if rules
+            .iter()
+            .any(|other| crate::custom_rules::overlap(other.folder(), rule.folder()))
+        {
+            return Err("Для этой папки или соседнего уровня уже есть правило.".into());
+        }
+        rules.push(rule);
+        self.set_preference("custom_rules", Some(&serde_json::to_string(&rules)?))
+    }
+
+    pub fn remove_custom_rule(&self, folder: &Path) -> Result<()> {
+        let _lock = self.cleanup_lock()?;
+        let mut rules = self.custom_rules()?;
+        rules.retain(|rule| !crate::scan::same_location(rule.folder(), folder));
+        self.set_preference("custom_rules", Some(&serde_json::to_string(&rules)?))
+    }
+
     pub fn schedule(&self) -> Result<Schedule> {
         self.preference("schedule")?.map_or_else(
             || Ok(Schedule::default()),
