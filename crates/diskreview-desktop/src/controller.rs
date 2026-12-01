@@ -341,7 +341,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             if ctrl.job.is_none() && window.get_native_windows() && window.get_section() == 9 {
                 ctrl.launch(
                     &window,
-                    "Проверяем пути запуска…",
+                    "Проверяем записи запуска и удаления…",
                     |_, _| Event::RegistryScanned(registry_cleanup::scan()),
                 );
                 window.set_cancelable(false);
@@ -926,7 +926,7 @@ impl Controller {
             Ok(entries) => {
                 self.registry_entries = entries;
                 if self.registry_entries.is_empty() {
-                    "Устаревшие пути запуска не найдены.".to_owned()
+                    "Устаревшие записи запуска и удаления не найдены.".to_owned()
                 } else {
                     format!(
                         "Записей к проверке: {}. Отметьте нужные позиции.",
@@ -966,7 +966,7 @@ impl Controller {
         window.set_registry_rows(model(self.registry_entries.iter().enumerate().map(
             |(id, row)| RegistryRow {
                 id: id as i32,
-                name: row.name.as_str().into(),
+                name: row.label().into(),
                 path: path_text(Some(&row.path)),
                 chosen: self.registry_marked.contains(&id),
             },
