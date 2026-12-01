@@ -644,6 +644,13 @@ fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S:
     serializer.serialize_str(&path.to_string_lossy())
 }
 
+/// Default cleanup selection. Proven cache is checked. Ambiguous temporary
+/// files and crash dumps stay visible until the user selects them.
+pub fn preselect_for_cleanup(category: Category, rule: Option<&str>) -> bool {
+    category != Category::CrashReports
+        && rule.is_some_and(|rule| !rule.starts_with("windows-user-temp@"))
+}
+
 pub fn same_location(left: &Path, right: &Path) -> bool {
     platform::contains(left, right) && platform::contains(right, left)
 }
@@ -657,6 +664,27 @@ mod tests {
     use super::*;
     use std::fs::{File, FileTimes};
     use std::time::UNIX_EPOCH;
+
+    #[test]
+    fn default_plan_checks_only_proven_cache() {
+        assert!(preselect_for_cleanup(
+            Category::WebCache,
+            Some("chromium-simple-entry@3")
+        ));
+        assert!(preselect_for_cleanup(
+            Category::ApplicationCache,
+            Some("windows-nvidia-shader@1")
+        ));
+        assert!(!preselect_for_cleanup(
+            Category::Temporary,
+            Some("windows-user-temp@1")
+        ));
+        assert!(!preselect_for_cleanup(
+            Category::CrashReports,
+            Some("windows-user-crashdump@1")
+        ));
+        assert!(!preselect_for_cleanup(Category::Temporary, None));
+    }
 
     fn write_age(path: &Path, bytes: &[u8], days: u64) {
         fs::write(path, bytes).unwrap();

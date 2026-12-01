@@ -1,6 +1,6 @@
 use crate::{
-    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, PlanRow, RegistryRow, ServiceRow,
-    SystemRow,
+    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, PlanRow, RegistryRow,
+    ServiceRow, SystemRow,
 };
 use diskreview_core::{
     inventory::{self, Inventory},
@@ -8,7 +8,7 @@ use diskreview_core::{
     operations::{self, Batch, Outcome},
     registry_cleanup::{self, RegistryEntry},
     scan::{self, Candidate, Category, Depth, Report, Row, Status},
-    state::{Appearance, State},
+    state::{Appearance, JournalDecision, JournalEntry, State},
 };
 use slint::{Color, ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -64,11 +64,13 @@ struct Controller {
     maintenance_notes: Vec<String>,
     page: usize,
     job: Option<Job>,
+    instance: Option<crate::instance::Instance>,
     _timer: Timer,
 }
 
-pub fn connect(window: &AppWindow) {
+pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     let mut controller = Controller::default();
+    controller.instance = Some(instance);
     let preferences = State::open().and_then(|state| {
         let light = state.light()?;
         let retry = state.retry_msi()?;
@@ -107,6 +109,7 @@ pub fn connect(window: &AppWindow) {
         ..Default::default()
     });
     controller.refresh_results(window);
+    controller.reconcile_journal(window);
     controller.refresh_journal(window);
     controller.refresh_registry(window);
 
@@ -463,6 +466,24 @@ pub fn connect(window: &AppWindow) {
             && let Err(error) = operations::open_trash()
         {
             window.set_status(format!("Корзина недоступна: {error}").into());
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_journal_recheck(move |id| {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut()
+                .resolve_journal(&window, &id, JournalDecision::Recheck);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_journal_acknowledge(move |id| {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut()
+                .resolve_journal(&window, &id, JournalDecision::Acknowledge);
         }
     });
 
@@ -1038,6 +1059,13 @@ impl Controller {
     }
 
     fn poll(&mut self, window: &AppWindow) {
+        if self
+            .instance
+            .as_ref()
+            .is_some_and(|instance| instance.take_raise_request())
+        {
+            raise_window(window);
+        }
         let Some(job) = &self.job else {
             return;
         };
@@ -1064,7 +1092,7 @@ impl Controller {
                     self.result_group = None;
                     self.marked.clear();
                     if !partial {
-                        self.mark_candidates(None, true);
+                        self.mark_default_plan();
                     }
                     let count = self.report.as_ref().map_or(0, |report| {
                         (0..report.rows.len())
@@ -1407,52 +1435,77 @@ impl Controller {
         self.refresh_results(window);
     }
 
+    fn reconcile_journal(&mut self, window: &AppWindow) {
+        let Some(state) = self.state.as_mut() else {
+            return;
+        };
+        match state.reconcile_unresolved() {
+            Ok(report) if report.closed > 0 || report.still_open > 0 => {
+                window.set_status(
+                    format!(
+                        "Журнал: закрыто автоматически {}, ещё требуют проверки {}.",
+                        report.closed, report.still_open
+                    )
+                    .into(),
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                window.set_status(format!("Не удалось сверить журнал: {error}").into());
+            }
+        }
+    }
+
+    fn resolve_journal(&mut self, window: &AppWindow, id: &str, decision: JournalDecision) {
+        if self.job.is_some() {
+            window.set_status("Дождитесь завершения текущей операции.".into());
+            return;
+        }
+        let Some(state) = self.state.as_mut() else {
+            window.set_status("Журнал недоступен.".into());
+            return;
+        };
+        let Ok(id) = id.parse::<i64>() else {
+            return;
+        };
+        match state.resolve_journal(id, decision) {
+            Ok(message) => window.set_status(message.into()),
+            Err(error) => window.set_status(error.to_string().into()),
+        }
+        self.refresh_journal(window);
+    }
+
     fn refresh_journal(&self, window: &AppWindow) {
-        let mut notes: Vec<SharedString> = match self.state.as_ref().map(|state| state.journal()) {
+        let mut rows: Vec<JournalRow> = match self.state.as_ref().map(|state| state.journal()) {
             Some(Ok(entries)) => entries
                 .into_iter()
-                .map(|entry| {
-                    let caption = match entry.status.as_str() {
-                        "moved" => "В корзине",
-                        "skipped" => "Пропущен",
-                        "failed" => "Ошибка",
-                        _ => "Проверить",
-                    };
-                    format!(
-                        "{caption} · {} UTC
-{}
-{} · {}",
-                        entry.when, entry.path, entry.rule, entry.message
-                    )
-                    .into()
+                .map(|entry| JournalRow {
+                    id: entry.id.to_string().into(),
+                    text: journal_text(&entry).into(),
+                    unresolved: matches!(entry.status.as_str(), "pending" | "verify"),
                 })
                 .collect(),
-            Some(Err(error)) => vec![format!("Журнал недоступен: {error}").into()],
+            Some(Err(error)) => vec![JournalRow {
+                id: String::new().into(),
+                text: format!("Журнал недоступен: {error}").into(),
+                unresolved: false,
+            }],
             None => Vec::new(),
         };
+        let mut notes = Vec::new();
         if let Some(report) = &self.report {
-            notes.extend(
-                report
-                    .notes
-                    .iter()
-                    .map(|note| SharedString::from(note.as_str())),
-            );
+            notes.extend(report.notes.iter().cloned());
         }
         if let Some(inventory) = &self.inventory {
-            notes.extend(
-                inventory
-                    .notes
-                    .iter()
-                    .map(|note| SharedString::from(note.as_str())),
-            );
+            notes.extend(inventory.notes.iter().cloned());
         }
-        notes.extend(
-            self.maintenance_notes
-                .iter()
-                .rev()
-                .map(|note| SharedString::from(note.as_str())),
-        );
-        window.set_notes(ModelRc::new(VecModel::from(notes)));
+        notes.extend(self.maintenance_notes.iter().rev().cloned());
+        rows.extend(notes.into_iter().map(|note| JournalRow {
+            id: String::new().into(),
+            text: note.into(),
+            unresolved: false,
+        }));
+        window.set_journal_rows(model(rows.into_iter()));
     }
 
     fn candidate(&self, id: usize) -> Option<&Candidate> {
@@ -1462,7 +1515,15 @@ impl Controller {
         (self.status(row) == Status::Cache).then_some(candidate)
     }
 
+    fn mark_default_plan(&mut self) {
+        self.mark_matching(None, true, true);
+    }
+
     fn mark_candidates(&mut self, group: Option<FileGroup>, chosen: bool) {
+        self.mark_matching(group, chosen, false);
+    }
+
+    fn mark_matching(&mut self, group: Option<FileGroup>, chosen: bool, only_proven: bool) {
         if !chosen && group.is_none() {
             self.marked.clear();
         } else if let Some(report) = &self.report {
@@ -1471,9 +1532,14 @@ impl Controller {
                 .iter()
                 .enumerate()
                 .filter(|(id, row)| {
-                    group.map_or(!chosen || row.category != Category::CrashReports, |group| {
+                    let in_scope = if let Some(group) = group {
                         group == file_group(row)
-                    }) && self.candidate(*id).is_some()
+                    } else if only_proven {
+                        scan::preselect_for_cleanup(row.category, row.rule.as_deref())
+                    } else {
+                        row.category != Category::CrashReports
+                    };
+                    in_scope && self.candidate(*id).is_some()
                 })
                 .map(|(id, _)| id)
                 .collect();
@@ -1850,6 +1916,38 @@ fn group_name((category, source): FileGroup) -> String {
         Category::CrashReports => "Дампы сбоев · Windows".into(),
         Category::Other => source.into(),
     }
+}
+
+fn raise_window(window: &AppWindow) {
+    use slint::winit_030::{WinitWindowAccessor, winit};
+    if window
+        .window()
+        .with_winit_window(|winit_window| {
+            winit_window.set_minimized(false);
+            winit_window.focus_window();
+            winit_window
+                .request_user_attention(Some(winit::window::UserAttentionType::Informational));
+        })
+        .is_none()
+    {
+        window.window().set_minimized(false);
+    }
+    window.set_status("DiskReview уже открыт — показано это окно.".into());
+}
+
+fn journal_text(entry: &JournalEntry) -> String {
+    let caption = match entry.status.as_str() {
+        "moved" => "В корзине",
+        "skipped" => "Пропущен",
+        "failed" => "Ошибка",
+        "checked" => "Проверено",
+        "pending" | "verify" => "Проверить",
+        _ => "Запись",
+    };
+    format!(
+        "{caption} · {} UTC\n{}\n{} · {}",
+        entry.when, entry.path, entry.rule, entry.message
+    )
 }
 
 fn registry_summary(mut heading: String, notes: Vec<String>) -> String {
