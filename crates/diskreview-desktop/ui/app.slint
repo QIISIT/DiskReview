@@ -2,6 +2,7 @@ import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
 import { CleanupCategories, CleanupCategoryRow, RegistryCleanup, RegistryRow } from "cleanup.slint";
 export { CleanupCategoryRow, RegistryRow }
+import { ScanSchedule } from "schedule.slint";
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
 import { ChartRow, ConfirmAction, InventoryView, ServiceRow, ServicesView, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
@@ -224,6 +225,13 @@ export component AppWindow inherits Window {
     in property <[string]> component-names;
     in property <[string]> component-effects;
     in-out property <int> settings-tab;
+    in-out property <bool> schedule-enabled;
+    in-out property <int> schedule-frequency;
+    in-out property <string> schedule-time;
+    in property <bool> schedule-saving;
+    in property <bool> schedule-available;
+    in property <string> schedule-status;
+    callback schedule_apply(bool, int, string);
     in-out property <bool> update-auto;
     in property <bool> update-auto-available;
     in property <bool> update-busy;
@@ -318,7 +326,7 @@ export component AppWindow inherits Window {
                         text: root.section == 0 ? "Состояние диска" :
                             root.section == 1 ? "Очистка файлов" :
                             root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : "Настройки") :
+                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : root.settings-tab == 7 ? "Расписание проверки" : "Настройки") :
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
@@ -333,6 +341,10 @@ export component AppWindow inherits Window {
                     if root.section == 3 && !root.busy && root.settings-tab >= 5 : Action {
                         label: "К настройкам";
                         clicked => { root.settings_requested(0); }
+                    }
+                    if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
+                        label: "Расписание";
+                        clicked => { root.settings_requested(7); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
                         label: "Обновления";
@@ -646,6 +658,17 @@ export component AppWindow inherits Window {
                             clicked => { root.cleanup_requested(); }
                         }
                     }
+                }
+
+                if root.section == 3 && root.settings-tab == 7 : ScanSchedule {
+                    vertical-stretch: 1;
+                    active <=> root.schedule-enabled;
+                    frequency <=> root.schedule-frequency;
+                    time <=> root.schedule-time;
+                    saving: root.schedule-saving;
+                    available: root.schedule-available;
+                    status: root.schedule-status;
+                    apply(active, frequency, time) => { root.schedule_apply(active, frequency, time); }
                 }
 
                 if root.section == 3 && root.settings-tab == 6 : UpdateSettings {

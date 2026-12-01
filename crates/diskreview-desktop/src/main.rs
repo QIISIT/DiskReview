@@ -5,6 +5,7 @@
 
 mod controller;
 mod instance;
+mod schedule;
 mod session;
 mod update;
 mod update_ui;
@@ -21,7 +22,9 @@ slint::include_modules!();
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
-        [] => launch_window()?,
+        [] => launch_window(false)?,
+        [flag] if flag == "--scheduled-scan" => schedule::run()?,
+        [flag] if flag == "--review-scheduled" => launch_window(true)?,
         [flag] if flag == "--help" => {
             println!(
                 "DiskReview\n  diskreview\n  diskreview --version\n  diskreview --licenses\n  diskreview --scan-json [--folder АБСОЛЮТНЫЙ_ПУТЬ]"
@@ -41,15 +44,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn launch_window() -> Result<(), Box<dyn Error>> {
+fn launch_window(scheduled_review: bool) -> Result<(), Box<dyn Error>> {
     if let Err(message) = session::require_display() {
         session::show_message(&message);
         return Err(message.into());
     }
+    if scheduled_review {
+        State::open()?.request_scheduled_review()?;
+    }
     let instance = match instance::Launch::claim() {
         Ok(instance::Launch::Primary(instance)) => instance,
         Ok(instance::Launch::AlreadyRunning) => {
-            already_running();
+            if !scheduled_review {
+                already_running();
+            }
             return Ok(());
         }
         Err(error) => {
@@ -104,6 +112,7 @@ fn already_running() {
 fn run_window(instance: instance::Instance) -> Result<(), Box<dyn Error>> {
     let app = AppWindow::new()?;
     controller::connect(&app, instance);
+    schedule::connect(&app);
     let handoff = update_ui::connect(&app);
     app.run()?;
     if let Some((prepared, restart)) = handoff.borrow_mut().take() {

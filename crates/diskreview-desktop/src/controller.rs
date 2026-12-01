@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAGE: usize = 80;
 type RegistryScan = Result<Vec<RegistryEntry>, String>;
@@ -65,6 +65,7 @@ struct Controller {
     page: usize,
     job: Option<Job>,
     instance: Option<crate::instance::Instance>,
+    last_schedule_poll: Option<Instant>,
     _timer: Timer,
 }
 
@@ -1065,6 +1066,33 @@ impl Controller {
             .is_some_and(|instance| instance.take_raise_request())
         {
             raise_window(window);
+        }
+        if self.job.is_none()
+            && window.get_native_profile()
+            && window.get_section() != 5
+            && self.pending.is_none()
+            && self.pending_personal.is_none()
+            && self
+                .last_schedule_poll
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+        {
+            self.last_schedule_poll = Some(Instant::now());
+            if self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.take_scheduled_review().unwrap_or(false))
+            {
+                if self.marked.is_empty() {
+                    window.set_section(1);
+                    self.start(window, Depth::Quick);
+                } else {
+                    window.set_section(1);
+                    window.set_status(
+                        "Открыт текущий выбор. Для нового результата запустите быструю очистку."
+                            .into(),
+                    );
+                }
+            }
         }
         let Some(job) = &self.job else {
             return;
