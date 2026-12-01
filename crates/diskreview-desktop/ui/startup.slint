@@ -1,0 +1,101 @@
+import { ListView } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+import { ConfirmAction } from "system-views.slint";
+
+export struct StartupRow {
+    id: int,
+    name: string,
+    location: string,
+    target: string,
+    mode: string,
+    can-toggle: bool,
+    enabled: bool,
+    can-delay: bool,
+}
+
+export component StartupManager inherits VerticalLayout {
+    in property <[StartupRow]> entries;
+    in property <[StartupRow]> backups;
+    in property <string> status;
+    in property <bool> busy;
+    property <bool> show-backups;
+    property <int> selected: -1;
+    property <int> pending: -1;
+    property <StartupRow> item: selected < 0 ? { id: -1 } :
+        show-backups ? backups[selected] : entries[selected];
+    callback reload();
+    callback change(int, int);
+
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 8px;
+        Action {
+            label: "Записи";
+            active: !root.show-backups;
+            clicked => { root.show-backups = false; root.selected = -1; root.pending = -1; }
+        }
+        Action {
+            label: "Отмена изменений";
+            active: root.show-backups;
+            clicked => { root.show-backups = true; root.selected = -1; root.pending = -1; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Action {
+            label: "Обновить";
+            enabled: !root.busy;
+            clicked => { root.selected = -1; root.pending = -1; root.reload(); }
+        }
+    }
+    Text { text: root.status; color: Colors.mute; wrap: word-wrap; }
+    ListView {
+        vertical-stretch: 1;
+        for row in (root.show-backups ? root.backups : root.entries) : Action {
+            height: 38px;
+            active: root.selected == row.id;
+            start-aligned: true;
+            label: row.name + " · " + row.location + (row.mode != "" ? " · " + row.mode : "");
+            enabled: !root.busy;
+            clicked => { root.selected = row.id; root.pending = -1; }
+        }
+    }
+    if root.selected >= 0 : Text {
+        text: root.item.target;
+        color: Colors.mute;
+        wrap: char-wrap;
+    }
+    if root.selected >= 0 && root.pending < 0 : HorizontalLayout {
+        spacing: 8px;
+        if root.show-backups : Action {
+            label: "Отменить изменение…";
+            enabled: !root.busy;
+            clicked => { root.pending = 3; }
+        }
+        if !root.show-backups && root.item.can-toggle : Action {
+            label: root.item.enabled ? "Выключить…" : "Включить…";
+            enabled: !root.busy;
+            clicked => { root.pending = root.item.enabled ? 0 : 1; }
+        }
+        if !root.show-backups && root.item.can-delay : Action {
+            label: "Задержать на 2 минуты…";
+            enabled: !root.busy;
+            clicked => { root.pending = 2; }
+        }
+        if !root.show-backups && !root.item.can-toggle : Text { text: "Доступно для просмотра"; color: Colors.mute; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.pending >= 0 : ConfirmAction {
+        heading: root.item.name;
+        detail: root.pending == 3 ? "Вернуть сохранённое состояние автозапуска?" :
+            root.pending == 2 ? "Сохранить копию и включить задержку запуска на две минуты?" :
+            root.pending == 0 ? "Сохранить копию и выключить автозапуск для этой записи?" :
+            "Сохранить копию и включить автозапуск для этой записи?";
+        confirm-label: "Подтвердить";
+        enabled: !root.busy;
+        confirmed => {
+            root.change(root.selected, root.pending);
+            root.selected = -1;
+            root.pending = -1;
+        }
+        cancelled => { root.pending = -1; }
+    }
+}

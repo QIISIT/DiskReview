@@ -7,6 +7,8 @@ mod controller;
 mod instance;
 mod schedule;
 mod session;
+#[cfg(windows)]
+mod startup_ui;
 mod update;
 mod update_ui;
 
@@ -113,6 +115,8 @@ fn run_window(instance: instance::Instance) -> Result<(), Box<dyn Error>> {
     let app = AppWindow::new()?;
     controller::connect(&app, instance);
     schedule::connect(&app);
+    #[cfg(windows)]
+    startup_ui::connect(&app);
     let handoff = update_ui::connect(&app);
     app.run()?;
     if let Some((prepared, restart)) = handoff.borrow_mut().take() {

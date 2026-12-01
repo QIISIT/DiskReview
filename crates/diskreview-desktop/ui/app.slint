@@ -4,6 +4,8 @@ import { CleanupCategories, CleanupCategoryRow, RegistryCleanup, RegistryRow } f
 export { CleanupCategoryRow, RegistryRow }
 import { CustomRules, CustomRuleRow } from "custom-rules.slint";
 export { CustomRuleRow }
+import { StartupManager, StartupRow } from "startup.slint";
+export { StartupRow }
 import { ScanSchedule } from "schedule.slint";
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
@@ -227,6 +229,12 @@ export component AppWindow inherits Window {
     in property <[string]> component-names;
     in property <[string]> component-effects;
     in-out property <int> settings-tab;
+    in property <[StartupRow]> startup-entries;
+    in property <[StartupRow]> startup-backups;
+    in property <string> startup-status;
+    in property <bool> startup-busy;
+    callback startup_refresh();
+    callback startup_change(int, int);
     in property <[CustomRuleRow]> custom-rules;
     in property <string> custom-rule-status;
     callback custom_rule_add(string, string) -> bool;
@@ -332,7 +340,7 @@ export component AppWindow inherits Window {
                         text: root.section == 0 ? "Состояние диска" :
                             root.section == 1 ? "Очистка файлов" :
                             root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : root.settings-tab == 7 ? "Расписание проверки" : root.settings-tab == 8 ? "Свои правила" : "Настройки") :
+                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : root.settings-tab == 7 ? "Расписание проверки" : root.settings-tab == 8 ? "Свои правила" : root.settings-tab == 9 ? "Автозапуск Windows" : "Настройки") :
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
@@ -666,6 +674,15 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.section == 3 && root.settings-tab == 9 && root.native-windows : StartupManager {
+                    entries: root.startup-entries;
+                    backups: root.startup-backups;
+                    status: root.startup-status;
+                    busy: root.startup-busy;
+                    reload => { root.startup_refresh(); }
+                    change(id, action) => { root.startup_change(id, action); }
+                }
+
                 if root.section == 3 && root.settings-tab == 8 : CustomRules {
                     rules: root.custom-rules;
                     status: root.custom-rule-status;
@@ -739,6 +756,11 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     HorizontalLayout {
                         Action { label: "Свои правила очистки"; enabled: !root.busy; clicked => { root.settings_requested(8); } }
+                        if root.native-windows : Action {
+                            label: "Автозапуск";
+                            enabled: !root.busy;
+                            clicked => { root.settings_requested(9); root.startup_refresh(); }
+                        }
                         Rectangle { horizontal-stretch: 1; }
                     }
                     Text { text: "Защита файлов"; font-size: 17px; font-weight: 650; color: Colors.ink; }

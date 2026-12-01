@@ -111,7 +111,7 @@ fn open_root() -> io::Result<Option<RegKey>> {
     Ok(current)
 }
 
-fn open_physical(root: &RegKey, name: &str) -> io::Result<RegKey> {
+pub(crate) fn open_physical(root: &RegKey, name: &str) -> io::Result<RegKey> {
     let key = root.open_subkey_with_options_flags(name, REG_OPTION_OPEN_LINK, KEY_READ)?;
     match key.get_raw_value("SymbolicLinkValue") {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(key),
@@ -132,7 +132,7 @@ fn locations() -> Result<(Vec<PathBuf>, PathBuf), String> {
     Ok((roots, data.join("DiskReview").join("registry-backups")))
 }
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         let folder = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let result = folder.to_string().ok().map(PathBuf::from);
@@ -268,10 +268,10 @@ fn stale_entry(key: &RegKey, name: &str, roots: &[PathBuf]) -> Option<RegistryEn
     })
 }
 
-struct Transaction(HANDLE);
+pub(crate) struct Transaction(HANDLE);
 
 impl Transaction {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         let handle = unsafe {
             CreateTransaction(
                 ptr::null_mut(),
@@ -289,7 +289,7 @@ impl Transaction {
         Ok(Self(handle))
     }
 
-    fn key(&self, root: &RegKey, native_root: &str, name: &str) -> io::Result<RegKey> {
+    pub(crate) fn key(&self, root: &RegKey, native_root: &str, name: &str) -> io::Result<RegKey> {
         // RegOpenKeyTransactedW has no documented no-follow option. Verify the
         // resulting handle still points to the one allowed native key.
         let units: Vec<_> = OsStr::new(name).encode_wide().chain([0]).collect();
@@ -315,7 +315,7 @@ impl Transaction {
         Ok(key)
     }
 
-    fn commit(self) -> io::Result<()> {
+    pub(crate) fn commit(self) -> io::Result<()> {
         if unsafe { CommitTransaction(self.0) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -330,7 +330,7 @@ impl Drop for Transaction {
     }
 }
 
-fn native_name(key: &RegKey) -> io::Result<String> {
+pub(crate) fn native_name(key: &RegKey) -> io::Result<String> {
     // KEY_NAME_INFORMATION is a byte length followed by the UTF-16 path.
     windows::core::link!("ntdll.dll" "system" fn NtQueryKey(key: HKEY, class: u32, buffer: *mut core::ffi::c_void, length: u32, needed: *mut u32) -> i32);
     let mut data = [0u32; 512];

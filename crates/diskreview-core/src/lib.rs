@@ -12,4 +12,6 @@ mod recycle;
 pub mod registry_cleanup;
 mod rules;
 pub mod scan;
+#[cfg(windows)]
+pub mod startup;
 pub mod state;
