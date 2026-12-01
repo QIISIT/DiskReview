@@ -162,7 +162,7 @@ export component Sidebar inherits Rectangle {
         }
         Action {
             label: "Приложения"; glyph: @image-url("icons/applications.svg");
-            enabled: root.results-available; active: root.section == 6; start-aligned: true;
+            enabled: root.results-available; active: root.section == 6 || root.section == 10; start-aligned: true;
             clicked => { root.section-requested(6); }
         }
         Action {
