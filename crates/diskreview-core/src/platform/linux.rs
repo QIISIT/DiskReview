@@ -111,6 +111,11 @@ pub fn process_names() -> io::Result<Vec<String>> {
             continue;
         }
         let path = entry.path();
+        match fs::read_to_string(path.join("stat")) {
+            Ok(stat) if process_is_dead(&stat) => continue,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            _ => {}
+        }
         if let Ok(name) = fs::read_to_string(path.join("comm")) {
             names.push(name.trim().to_owned());
         }
@@ -121,4 +126,29 @@ pub fn process_names() -> io::Result<Vec<String>> {
         }
     }
     Ok(names)
+}
+
+fn process_is_dead(stat: &str) -> bool {
+    // comm is enclosed in parentheses and may itself contain ')'.
+    stat.rsplit_once(") ").is_some_and(|(_, fields)| {
+        matches!(
+            fields.split_ascii_whitespace().next(),
+            Some("Z" | "X" | "x")
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_is_dead;
+
+    #[test]
+    fn ignores_zombies_and_dead_processes_without_misreading_comm() {
+        assert!(process_is_dead("123 (Discord Canary) Z 1 2"));
+        assert!(process_is_dead("124 (nested) name) X 1 2"));
+        assert!(process_is_dead("125 (cache) x 1 2"));
+        assert!(!process_is_dead("126 (looks) Z like a state) S 1 2"));
+        assert!(!process_is_dead("127 (firefox) R 1 2"));
+        assert!(!process_is_dead("invalid process record"));
+    }
 }

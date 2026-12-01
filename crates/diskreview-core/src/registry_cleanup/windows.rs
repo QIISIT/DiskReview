@@ -434,7 +434,7 @@ fn save_backup(directory: &Path, entries: Vec<RegistryEntry>) -> io::Result<Path
     }
     let mut file = tempfile::Builder::new()
         .prefix(BACKUP_PREFIX)
-        .suffix(".json")
+        .suffix(".tmp")
         .tempfile_in(directory)?;
     serde_json::to_writer(
         &mut file,
@@ -446,7 +446,9 @@ fn save_backup(directory: &Path, entries: Vec<RegistryEntry>) -> io::Result<Path
     .map_err(io::Error::other)?;
     file.flush()?;
     file.as_file().sync_all()?;
-    let (_, path) = file.keep().map_err(io::Error::other)?;
+    // Only complete, synchronized copies are eligible for listing and restore.
+    let path = file.path().with_extension("json");
+    file.persist_noclobber(&path).map_err(io::Error::other)?;
     Ok(path)
 }
 
@@ -602,6 +604,8 @@ mod tests {
             result.notes
         );
         assert!(result.backup.is_file());
+        assert!(backup_name(result.backup.file_name().unwrap()));
+        assert!(!result.backup.with_extension("tmp").exists());
         assert!(key.get_raw_value("").is_err());
         assert!(fixture.root.open_subkey(&stale.name).is_ok());
         assert!(
