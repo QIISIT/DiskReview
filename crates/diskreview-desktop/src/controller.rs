@@ -345,7 +345,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             if ctrl.job.is_none() && window.get_native_windows() && window.get_section() == 9 {
                 ctrl.launch(
                     &window,
-                    "Проверяем пути запуска…",
+                    "Проверяем записи запуска и удаления…",
                     |_, _| Event::RegistryScanned(registry_cleanup::scan()),
                 );
                 window.set_cancelable(false);
@@ -2035,12 +2035,10 @@ fn kind_id(status: Status) -> i32 {
 }
 
 fn file_status(row: &Row, status: Status) -> &'static str {
-    if status == Status::Cache
-        && matches!(row.category, Category::Temporary | Category::CrashReports)
-    {
-        "Можно перенести"
-    } else {
-        status.label()
+    match (status, row.category) {
+        (Status::Cache, Category::Custom) => "Совпадает с маской",
+        (Status::Cache, Category::Temporary | Category::CrashReports) => "Можно перенести",
+        _ => status.label(),
     }
 }
 
