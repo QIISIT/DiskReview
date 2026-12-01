@@ -4,16 +4,43 @@ use directories::BaseDirs;
 use rusqlite::Connection;
 use std::error::Error;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
+const FILE_PRESENT: &str =
+    "Файл на месте. Незавершённая операция закрыта, путь снова можно очистить.";
+const FILE_MISSING: &str =
+    "Файла на месте нет. Проверьте корзину. Если всё в порядке, нажмите «Я проверил».";
+const FILE_OTHER: &str = "По этому пути не обычный файл. Удаление не выполнялось. Нажмите «Я проверил», когда проверите путь.";
+const ACKNOWLEDGED: &str = "Проверено вручную. Путь снова можно очистить.";
+
 pub struct JournalEntry {
+    pub id: i64,
     pub path: String,
     pub when: String,
     pub rule: String,
     pub status: String,
     pub message: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JournalDecision {
+    Recheck,
+    Acknowledge,
+}
+
+pub struct ReconcileReport {
+    pub closed: usize,
+    pub still_open: usize,
+}
+
+enum PathPresence {
+    RegularFile,
+    Missing,
+    Other,
+    Unreadable(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,20 +168,102 @@ impl State {
     }
 
     pub fn journal(&self) -> Result<Vec<JournalEntry>> {
-        let mut stmt = self.db.prepare(
-            "SELECT path, started, rule, status, message FROM cleanup_log
-             ORDER BY (status IN ('pending', 'verify')) DESC, id DESC LIMIT 300",
-        )?;
+        let mut entries = self.journal_where("status IN ('pending', 'verify') ORDER BY id DESC")?;
+        entries.extend(
+            self.journal_where("status NOT IN ('pending', 'verify') ORDER BY id DESC LIMIT 300")?,
+        );
+        Ok(entries)
+    }
+
+    fn journal_where(&self, filter: &str) -> Result<Vec<JournalEntry>> {
+        let sql = format!(
+            "SELECT id, path, started, rule, status, message FROM cleanup_log WHERE {filter}"
+        );
+        let mut stmt = self.db.prepare(&sql)?;
         let entries = stmt.query_map([], |row| {
             Ok(JournalEntry {
-                path: row.get(0)?,
-                when: row.get(1)?,
-                rule: row.get(2)?,
-                status: row.get(3)?,
-                message: row.get(4)?,
+                id: row.get(0)?,
+                path: row.get(1)?,
+                when: row.get(2)?,
+                rule: row.get(3)?,
+                status: row.get(4)?,
+                message: row.get(5)?,
             })
         })?;
         Ok(entries.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Close interrupted rows when the original file is still present.
+    /// A missing file stays open until the user confirms they checked the trash.
+    pub fn reconcile_unresolved(&mut self) -> Result<ReconcileReport> {
+        let _lock = self.cleanup_lock()?;
+        let open = self.journal_where("status IN ('pending', 'verify') ORDER BY id")?;
+        let mut closed = 0usize;
+        for entry in open {
+            let decision = match (entry.status.as_str(), path_presence(Path::new(&entry.path))) {
+                (_, PathPresence::RegularFile) => Some(("failed", FILE_PRESENT)),
+                ("pending", PathPresence::Missing) => Some(("verify", FILE_MISSING)),
+                _ => None,
+            };
+            let Some((status, message)) = decision else {
+                continue;
+            };
+            if self.close_journal(entry.id, status, message)? && status != "verify" {
+                closed += 1;
+            }
+        }
+        Ok(ReconcileReport {
+            closed,
+            still_open: self.open_journal_count()?,
+        })
+    }
+
+    pub fn resolve_journal(&mut self, id: i64, decision: JournalDecision) -> Result<String> {
+        let _lock = self.cleanup_lock()?;
+        let (path, status): (String, String) = self
+            .db
+            .query_row(
+                "SELECT path, status FROM cleanup_log WHERE id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| "Запись журнала не найдена.")?;
+        if status != "pending" && status != "verify" {
+            return Err("Эта запись уже закрыта.".into());
+        }
+        let (status, message) = match decision {
+            JournalDecision::Acknowledge => ("checked", ACKNOWLEDGED.to_owned()),
+            JournalDecision::Recheck => match path_presence(Path::new(&path)) {
+                PathPresence::RegularFile => ("failed", FILE_PRESENT.to_owned()),
+                PathPresence::Missing => ("verify", FILE_MISSING.to_owned()),
+                PathPresence::Other => ("verify", FILE_OTHER.to_owned()),
+                PathPresence::Unreadable(error) => {
+                    ("verify", format!("Не удалось проверить путь: {error}"))
+                }
+            },
+        };
+        if !self.close_journal(id, status, &message)? {
+            return Err("Эта запись уже закрыта.".into());
+        }
+        Ok(message)
+    }
+
+    fn close_journal(&self, id: i64, status: &str, message: &str) -> Result<bool> {
+        let changed = self.db.execute(
+            "UPDATE cleanup_log SET status=?2, message=?3
+             WHERE id=?1 AND status IN ('pending', 'verify')",
+            rusqlite::params![id, status, message],
+        )?;
+        Ok(changed == 1)
+    }
+
+    fn open_journal_count(&self) -> Result<usize> {
+        let count: i64 = self.db.query_row(
+            "SELECT COUNT(*) FROM cleanup_log WHERE status IN ('pending', 'verify')",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
     }
 
     pub(crate) fn preference(&self, key: &str) -> Result<Option<String>> {
@@ -251,6 +360,15 @@ impl State {
     }
 }
 
+fn path_presence(path: &Path) -> PathPresence {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !crate::platform::special(&meta) => PathPresence::RegularFile,
+        Ok(_) => PathPresence::Other,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => PathPresence::Missing,
+        Err(error) => PathPresence::Unreadable(error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,5 +436,72 @@ mod tests {
         );
         state.remove_exclusion(protected.to_str().unwrap()).unwrap();
         assert!(state.exclusions().unwrap().is_empty());
+    }
+
+    fn insert_journal(state: &State, path: &Path, status: &str) -> i64 {
+        state
+            .db
+            .execute(
+                "INSERT INTO cleanup_log(path, rule, status, message) VALUES (?1, 'rule', ?2, '')",
+                rusqlite::params![path.to_str().unwrap(), status],
+            )
+            .unwrap();
+        state.db.last_insert_rowid()
+    }
+
+    #[test]
+    fn unresolved_entries_stay_visible_past_the_history_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open_at(&dir.path().join("review.sqlite3")).unwrap();
+        let early = dir.path().join("early-pending");
+        let late = dir.path().join("late-pending");
+        insert_journal(&state, &early, "pending");
+        for index in 0..305 {
+            insert_journal(&state, &dir.path().join(format!("done-{index}")), "moved");
+        }
+        insert_journal(&state, &late, "verify");
+        let journal = state.journal().unwrap();
+        let open: Vec<_> = journal
+            .iter()
+            .filter(|entry| matches!(entry.status.as_str(), "pending" | "verify"))
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert!(open.contains(&early.to_str().unwrap()));
+        assert!(open.contains(&late.to_str().unwrap()));
+        assert_eq!(open.len(), 2);
+        assert!(journal.len() > 300);
+        assert!(journal.len() <= 302);
+    }
+
+    #[test]
+    fn startup_closes_a_present_file_and_keeps_a_missing_one_until_acknowledged() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("still-here");
+        let missing = dir.path().join("gone");
+        fs::write(&present, b"data").unwrap();
+        let mut state = State::open_at(&dir.path().join("review.sqlite3")).unwrap();
+        let present_id = insert_journal(&state, &present, "pending");
+        let missing_id = insert_journal(&state, &missing, "pending");
+
+        let report = state.reconcile_unresolved().unwrap();
+        assert_eq!(report.closed, 1);
+        assert_eq!(report.still_open, 1);
+        let journal = state.journal().unwrap();
+        let present_row = journal.iter().find(|entry| entry.id == present_id).unwrap();
+        assert_eq!(present_row.status, "failed");
+        let missing_row = journal.iter().find(|entry| entry.id == missing_id).unwrap();
+        assert_eq!(missing_row.status, "verify");
+
+        let again = state
+            .resolve_journal(missing_id, JournalDecision::Recheck)
+            .unwrap();
+        assert!(again.contains("корзину"));
+        assert_eq!(state.open_journal_count().unwrap(), 1);
+        state
+            .resolve_journal(missing_id, JournalDecision::Acknowledge)
+            .unwrap();
+        assert_eq!(state.open_journal_count().unwrap(), 0);
+        insert_journal(&state, &missing, "pending");
+        assert_eq!(state.open_journal_count().unwrap(), 1);
     }
 }
