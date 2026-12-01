@@ -26,7 +26,7 @@ pub struct RegistryRestore {
 
 #[cfg(target_os = "windows")]
 #[path = "registry_cleanup/windows.rs"]
-mod windows;
+pub(crate) mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{backups, clean, restore, scan};
 
