@@ -107,9 +107,8 @@ pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Bat
     let apps = sources
         .iter()
         .filter_map(|source| {
-            (source.kind.requires_closed_app()
-                && scan::same_location(&source.root, &candidate.root))
-            .then_some(source.label)
+            (source.kind.requires_closed_app() && platform::contains(&source.root, &candidate.path))
+                .then_some(source.label)
         })
         .collect();
     ensure_cache_apps_closed(&apps)?;
@@ -385,11 +384,11 @@ mod tests {
             .unwrap()
             .set_times(FileTimes::new().set_accessed(old).set_modified(old))
             .unwrap();
-        let parent = platform::directory_identity(&source.root).unwrap();
+        let directories = scan::directory_chain(&source.root, &source.root).unwrap();
         let row = scan::inspect(
             &path,
             &source,
-            &parent,
+            &directories,
             &[],
             crate::rules::current()
                 .iter()

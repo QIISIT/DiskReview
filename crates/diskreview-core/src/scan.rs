@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 const MAX_ENTRIES_PER_SOURCE: usize = 20_000;
+const MAX_NESTED_LEVELS: usize = 8;
 const MAX_ROWS: usize = 10_000;
 const MAX_ERRORS: usize = 30;
 const DAY: u64 = 86_400;
@@ -80,7 +81,7 @@ pub struct Candidate {
     pub(crate) path: PathBuf,
     pub(crate) root: PathBuf,
     pub(crate) identity: Identity,
-    parent: Identity,
+    directories: Box<[Identity]>,
     pub(crate) size: u64,
     modified: SystemTime,
     pub(crate) rule: String,
@@ -207,53 +208,122 @@ fn scan_source(
         ));
         return;
     }
-    let files = (|| {
-        platform::checked_directory(&source.root)?;
-        let parent = platform::directory_identity(&source.root)?;
-        Ok::<_, io::Error>((fs::read_dir(&source.root)?, parent))
-    })();
-    let (files, parent) = match files {
-        Ok(result) => result,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && source.kind != SourceKind::Review => {
-            return;
-        }
-        Err(e) => {
-            record_error(report, &source.root, e);
-            return;
-        }
-    };
-    report.sources_scanned += 1;
-    for (index, entry) in files.enumerate() {
+    let mut pending = vec![source.root.clone()];
+    let mut entries = 0;
+    let mut depth_notice = false;
+    while let Some(directory) = pending.pop() {
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        if index >= MAX_ENTRIES_PER_SOURCE || report.rows.len() >= MAX_ROWS {
-            report.limited = true;
-            report.notes.push(format!(
-                "Лимит обхода достигнут в {}.",
-                source.root.display()
-            ));
-            return;
-        }
-        report.scanned_entries += 1;
-        if report.scanned_entries.is_multiple_of(256) {
-            progress(source.label, report.scanned_entries);
-        }
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                record_error(report, &source.root, e);
+        let opened = directory_chain(&source.root, &directory)
+            .and_then(|chain| Ok((chain, fs::read_dir(&directory)?)));
+        let (chain, files) = match opened {
+            Ok(result) => result,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound || source.kind == SourceKind::Review {
+                    record_error(report, &directory, error);
+                }
                 continue;
             }
         };
-        let path = entry.path();
-        let result = inspect(&path, source, &parent, protected, rule, now);
-        match result {
-            Ok(Some(row)) => report.rows.push(row),
-            Ok(None) => {}
-            Err(e) => record_error(report, &path, e),
+        if chain.len() == 1 {
+            report.sources_scanned += 1;
+        }
+        for entry in files {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            if entries >= MAX_ENTRIES_PER_SOURCE || report.rows.len() >= MAX_ROWS {
+                report.limited = true;
+                report.notes.push(format!(
+                    "Лимит обхода достигнут в {}.",
+                    source.root.display()
+                ));
+                return;
+            }
+            entries += 1;
+            report.scanned_entries += 1;
+            if report.scanned_entries.is_multiple_of(256) {
+                progress(source.label, report.scanned_entries);
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    record_error(report, &directory, error);
+                    continue;
+                }
+            };
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && nested_source(source.kind) => {
+                    if is_excluded(&path, protected) {
+                        continue;
+                    }
+                    if chain.len() <= MAX_NESTED_LEVELS {
+                        pending.push(path);
+                        continue;
+                    }
+                    report.limited = true;
+                    if !depth_notice {
+                        report.notes.push(format!(
+                            "Достигнута предельная глубина проверки в {}.",
+                            source.root.display()
+                        ));
+                        depth_notice = true;
+                    }
+                }
+                Ok(_) => match inspect(&path, source, &chain, protected, rule, now) {
+                    Ok(Some(row)) => report.rows.push(row),
+                    Ok(None) => {}
+                    Err(error) => record_error(report, &path, error),
+                },
+                Err(error) => record_error(report, &path, error),
+            }
         }
     }
+}
+
+fn nested_source(kind: SourceKind) -> bool {
+    match kind {
+        SourceKind::Review => false,
+        #[cfg(target_os = "windows")]
+        SourceKind::CrashReport => false,
+        _ => true,
+    }
+}
+
+pub(crate) fn directory_chain(root: &Path, parent: &Path) -> io::Result<Vec<Identity>> {
+    let relative = parent
+        .strip_prefix(root)
+        .map_err(|_| io::Error::other("папка находится вне источника очистки"))?;
+    if relative.components().count() > MAX_NESTED_LEVELS {
+        return Err(io::Error::other(
+            "папка находится за пределами глубины проверки",
+        ));
+    }
+    platform::checked_directory(parent)?;
+    let mut chain = vec![directory_identity(root)?];
+    let mut path = root.to_path_buf();
+    for part in relative.components() {
+        path.push(part);
+        let metadata = fs::symlink_metadata(&path)?;
+        if !platform::owned(&metadata) {
+            return Err(io::Error::other("папка принадлежит другому пользователю"));
+        }
+        let identity = directory_identity(&path)?;
+        if identity.volume != chain[0].volume {
+            return Err(io::Error::other("папка находится на другом томе"));
+        }
+        chain.push(identity);
+    }
+    Ok(chain)
+}
+
+fn directory_identity(path: &Path) -> io::Result<Identity> {
+    let mut identity = platform::directory_identity(path)?;
+    // Adding a sibling directory changes the link count on Linux.
+    identity.links = 0;
+    Ok(identity)
 }
 
 fn record_error(report: &mut Report, path: &Path, error: io::Error) {
@@ -266,7 +336,7 @@ fn record_error(report: &mut Report, path: &Path, error: io::Error) {
 pub(crate) fn inspect(
     path: &Path,
     source: &Source,
-    parent: &Identity,
+    directories: &[Identity],
     protected: &[PathBuf],
     rule: Option<&Rule>,
     now: SystemTime,
@@ -383,7 +453,7 @@ pub(crate) fn inspect(
     if !opened.is_file()
         || platform::special(&opened)
         || !platform::owned(&opened)
-        || identity.volume != parent.volume
+        || identity.volume != directories.last().unwrap().volume
         || identity.links != 1
     {
         return Ok(Some(row(
@@ -483,7 +553,7 @@ pub(crate) fn inspect(
                 path: path.to_owned(),
                 root: source.root.clone(),
                 identity,
-                parent: parent.clone(),
+                directories: directories.into(),
                 size: after.len(),
                 modified: after.modified()?,
                 rule: rule.clone(),
@@ -503,8 +573,7 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
     let root = path
         .parent()
         .ok_or_else(|| io::Error::other("Папка файла недоступна."))?;
-    platform::checked_directory(root)?;
-    let parent = platform::directory_identity(root)?;
+    let directories = directory_chain(root, root)?;
     let meta = fs::symlink_metadata(path)?;
     let valid =
         |meta: &Metadata| meta.is_file() && !platform::special(meta) && platform::owned(meta);
@@ -515,7 +584,7 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
     let opened = file.metadata()?;
     let identity = platform::identity(&file, &opened)?;
     if !valid(&opened)
-        || identity.volume != parent.volume
+        || identity.volume != directories[0].volume
         || identity.links != 1
         || meta.len() != opened.len()
         || meta.modified()? != opened.modified()?
@@ -545,7 +614,7 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
             path: path.into(),
             root: root.into(),
             identity,
-            parent,
+            directories: directories.into(),
             size: opened.len(),
             modified: opened.modified()?,
             rule: "manual-personal@1".into(),
@@ -556,9 +625,10 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
 }
 
 pub(crate) fn same_parent(candidate: &Candidate) -> bool {
-    platform::checked_directory(&candidate.root).is_ok()
-        && platform::directory_identity(&candidate.root)
-            .is_ok_and(|identity| identity == candidate.parent)
+    candidate.path.parent().is_some_and(|parent| {
+        directory_chain(&candidate.root, parent)
+            .is_ok_and(|chain| chain.as_slice() == candidate.directories.as_ref())
+    })
 }
 
 pub(crate) fn recheck(
@@ -570,21 +640,24 @@ pub(crate) fn recheck(
         .iter()
         .find(|source| source.kind != SourceKind::Review && source.root == candidate.root)
         .ok_or_else(|| io::Error::other("источник очистки больше не доступен"))?;
-    if candidate.path.parent() != Some(source.root.as_path())
+    let parent = candidate
+        .path
+        .parent()
+        .ok_or_else(|| io::Error::other("папка файла недоступна"))?;
+    if (!nested_source(source.kind) && parent != source.root)
         || is_excluded(&candidate.path, exclusions)
     {
         return Err(io::Error::other("расположение защищено"));
     }
-    platform::checked_directory(&source.root)?;
-    let parent = platform::directory_identity(&source.root)?;
-    if parent != candidate.parent {
+    let directories = directory_chain(&source.root, parent)?;
+    if directories.as_slice() != candidate.directories.as_ref() {
         return Err(io::Error::other("папка изменилась после проверки"));
     }
     let rules = rules::current();
     let fresh = inspect(
         &candidate.path,
         source,
-        &parent,
+        &directories,
         exclusions,
         rules.iter().find(|rule| rule.applies(source.kind)),
         SystemTime::now(),
@@ -851,6 +924,71 @@ mod tests {
     }
 
     #[test]
+    fn nested_cache_requires_the_same_ancestors_and_current_exclusions() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("cache");
+        let first = root.join("first");
+        let parent = first.join("second");
+        fs::create_dir_all(&parent).unwrap();
+        let path = parent.join("0000000000000001_0");
+        fs::write(&path, cache_entry()).unwrap();
+        let excluded = root.join("excluded");
+        fs::create_dir(&excluded).unwrap();
+        fs::write(excluded.join("0000000000000002_0"), cache_entry()).unwrap();
+        let mut too_deep = root.clone();
+        for _ in 0..=MAX_NESTED_LEVELS {
+            too_deep.push("more");
+        }
+        fs::create_dir_all(&too_deep).unwrap();
+        fs::write(too_deep.join("0000000000000003_0"), cache_entry()).unwrap();
+
+        let stop = AtomicBool::new(false);
+        let report = review(&root, SourceKind::Chromium, &[excluded], &stop);
+        assert!(report.limited);
+        assert_eq!(report.rows.len(), 1, "{report:?}");
+        assert_eq!(report.rows[0].path, path);
+        assert!(
+            review(&root, SourceKind::Review, &[], &stop)
+                .rows
+                .is_empty()
+        );
+        let candidate = report.rows[0].candidate().unwrap();
+        let sources = [Source {
+            root,
+            kind: SourceKind::Chromium,
+            label: "Тест",
+        }];
+        assert!(recheck(candidate, &sources, &[]).is_ok());
+        assert!(recheck(candidate, &sources, std::slice::from_ref(&first)).is_err());
+
+        // Restore the original file and immediate parent at the same path,
+        // but under a different ancestor.
+        let previous = fixture.path().join("previous");
+        fs::rename(&first, &previous).unwrap();
+        fs::create_dir(&first).unwrap();
+        fs::rename(previous.join("second"), parent).unwrap();
+        assert!(path.is_file());
+        assert!(!same_parent(candidate));
+        assert!(recheck(candidate, &sources, &[]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nested_cache_does_not_scan_through_directory_symlinks() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("cache");
+        let outside = fixture.path().join("outside");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let path = outside.join("0000000000000001_0");
+        fs::write(&path, cache_entry()).unwrap();
+        std::os::unix::fs::symlink(outside, root.join("linked")).unwrap();
+        let report = review(&root, SourceKind::Chromium, &[], &AtomicBool::new(false));
+        assert!(report.rows.iter().all(|row| row.candidate().is_none()));
+        assert_eq!(fs::read(&path).unwrap(), cache_entry());
+    }
+
+    #[test]
     fn temp_overview_respects_depth_age_and_type() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -863,13 +1001,14 @@ mod tests {
         write_age(&root.join("notes.docx.tmp"), b"editing data", 45);
 
         let report = review(root, SourceKind::Temp, &[], &AtomicBool::new(false));
-        assert_eq!(report.rows.len(), 3, "{report:?}");
+        assert_eq!(report.rows.len(), 4, "{report:?}");
         let expected = if cfg!(target_os = "windows") {
             Status::Cache
         } else {
             Status::Skipped
         };
         assert_eq!(status(&report, "old.TEMP"), expected);
+        assert_eq!(status(&report, "hidden.tmp"), expected);
         assert_eq!(status(&report, "photo.tmp"), Status::Protected);
         assert_eq!(status(&report, "notes.docx.tmp"), Status::Protected);
     }
