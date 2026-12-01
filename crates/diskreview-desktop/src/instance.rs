@@ -198,3 +198,21 @@ mod tests {
         };
     }
 }
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn second_claim_is_already_running() {
+        let Launch::Primary(first) = Launch::claim().unwrap() else {
+            panic!("first launch must own the window mutex");
+        };
+        let second = Launch::claim().unwrap();
+        assert!(matches!(second, Launch::AlreadyRunning));
+        drop(first);
+        let Launch::Primary(_) = Launch::claim().unwrap() else {
+            panic!("mutex must be free after the first instance exits");
+        };
+    }
+}

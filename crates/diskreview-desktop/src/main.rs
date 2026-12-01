@@ -49,7 +49,7 @@ fn launch_window() -> Result<(), Box<dyn Error>> {
     let instance = match instance::Launch::claim() {
         Ok(instance::Launch::Primary(instance)) => instance,
         Ok(instance::Launch::AlreadyRunning) => {
-            eprintln!("DiskReview: DiskReview уже запущен. Открыто существующее окно.");
+            already_running();
             return Ok(());
         }
         Err(error) => {
@@ -65,6 +65,38 @@ fn launch_window() -> Result<(), Box<dyn Error>> {
             let message = session::humanize_panic(&payload);
             session::show_message(&message);
             Err(message.into())
+        }
+    }
+}
+
+fn already_running() {
+    const MESSAGE: &str = "DiskReview уже запущен. Открыто существующее окно.";
+    if let Some(path) = std::env::var_os("DISKREVIEW_INSTANCE_NOTICE") {
+        let _ = std::fs::write(path, MESSAGE);
+    }
+    eprintln!("DiskReview: {MESSAGE}");
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("DISKREVIEW_INSTANCE_NOTICE").is_none() {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+        };
+        let wide = |text: &str| {
+            OsStr::new(text)
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<u16>>()
+        };
+        let text = wide(MESSAGE);
+        let title = wide("DiskReview");
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+            );
         }
     }
 }
