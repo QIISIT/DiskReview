@@ -1,3 +1,6 @@
+#[path = "uninstall.rs"]
+mod uninstall;
+
 use super::{RegistryCleanup, RegistryEntry, RegistryRestore};
 use crate::{platform, state::State};
 use directories::BaseDirs;
@@ -34,43 +37,73 @@ struct Backup {
 }
 
 pub fn scan() -> Result<Vec<RegistryEntry>, String> {
-    let Some(root) = open_root().map_err(|error| error.to_string())? else {
-        return Ok(vec![]);
-    };
-    let (roots, _) = locations()?;
-    let mut entries: Vec<_> = root
-        .enum_keys()
-        .take(8192)
-        .filter_map(Result::ok)
-        .filter(|name| valid_name(name))
-        .filter_map(|name| {
-            let key = open_physical(&root, &name).ok()?;
-            stale_entry(&key, &name, &roots)
-        })
-        .take(MAX_ENTRIES)
-        .collect();
-    entries.sort_by_cached_key(|entry| entry.name.to_ascii_lowercase());
+    let (paths, _) = locations()?;
+    let registry = RegistryRoots::current().map_err(|error| error.to_string())?;
+    let mut entries = Vec::new();
+    for (root, stale) in [
+        (registry.app_paths.as_ref(), stale_entry as StaleCheck),
+        (
+            registry.uninstall.as_ref(),
+            uninstall::stale_entry as StaleCheck,
+        ),
+    ] {
+        if let Some(root) = root {
+            entries.extend(
+                root.enum_keys()
+                    .take(8192)
+                    .filter_map(Result::ok)
+                    .filter_map(|name| {
+                        let key = open_physical(root, &name).ok()?;
+                        stale(&key, &name, &paths)
+                    })
+                    .take(MAX_ENTRIES / 2),
+            );
+        }
+    }
+    entries
+        .sort_by_cached_key(|entry| (entry.uninstall.is_some(), entry.name.to_ascii_lowercase()));
     Ok(entries)
+}
+
+type StaleCheck = fn(&RegKey, &str, &[PathBuf]) -> Option<RegistryEntry>;
+
+#[derive(Default)]
+struct RegistryRoots {
+    app_paths: Option<RegKey>,
+    uninstall: Option<RegKey>,
+}
+
+impl RegistryRoots {
+    fn current() -> io::Result<Self> {
+        Ok(Self {
+            app_paths: open_root(APP_PATHS)?,
+            uninstall: open_root(uninstall::REGISTRY_PATH)?,
+        })
+    }
+
+    fn for_entry(&self, entry: &RegistryEntry) -> Option<&RegKey> {
+        if entry.uninstall.is_some() {
+            self.uninstall.as_ref()
+        } else {
+            self.app_paths.as_ref()
+        }
+    }
 }
 
 pub fn clean(entries: &[RegistryEntry]) -> Result<RegistryCleanup, String> {
     let (roots, backup_dir) = locations()?;
     let state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
-    let Some(root) = open_root().map_err(|error| error.to_string())? else {
-        return Err("Записи запуска больше не доступны. Повторите проверку.".into());
-    };
-    clean_at(&root, &roots, &backup_dir, entries).map_err(|error| error.to_string())
+    let registry = RegistryRoots::current().map_err(|error| error.to_string())?;
+    clean_at(&registry, &roots, &backup_dir, entries).map_err(|error| error.to_string())
 }
 
 pub fn restore(path: &Path) -> Result<RegistryRestore, String> {
     let (roots, directory) = locations()?;
     let state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
-    let Some(root) = open_root().map_err(|error| error.to_string())? else {
-        return Err("Раздел записей запуска больше не доступен.".into());
-    };
-    restore_at(&root, &roots, &directory, path).map_err(|error| error.to_string())
+    let registry = RegistryRoots::current().map_err(|error| error.to_string())?;
+    restore_at(&registry, &roots, &directory, path).map_err(|error| error.to_string())
 }
 
 pub fn backups() -> Result<Vec<PathBuf>, String> {
@@ -99,9 +132,9 @@ pub fn backups() -> Result<Vec<PathBuf>, String> {
         .collect())
 }
 
-fn open_root() -> io::Result<Option<RegKey>> {
+fn open_root(path: &str) -> io::Result<Option<RegKey>> {
     let mut current = None;
-    for part in APP_PATHS.split('\\') {
+    for part in path.split('\\') {
         match open_physical(current.as_ref().unwrap_or(HKCU), part) {
             Ok(key) => current = Some(key),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -111,7 +144,7 @@ fn open_root() -> io::Result<Option<RegKey>> {
     Ok(current)
 }
 
-fn open_physical(root: &RegKey, name: &str) -> io::Result<RegKey> {
+pub(crate) fn open_physical(root: &RegKey, name: &str) -> io::Result<RegKey> {
     let key = root.open_subkey_with_options_flags(name, REG_OPTION_OPEN_LINK, KEY_READ)?;
     match key.get_raw_value("SymbolicLinkValue") {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(key),
@@ -123,16 +156,26 @@ fn open_physical(root: &RegKey, name: &str) -> io::Result<RegKey> {
 fn locations() -> Result<(Vec<PathBuf>, PathBuf), String> {
     let base = BaseDirs::new().ok_or("Локальный профиль Windows недоступен.")?;
     let data = base.data_local_dir();
-    let mut roots = vec![data.join("Programs")];
+    Ok((
+        program_roots(),
+        data.join("DiskReview").join("registry-backups"),
+    ))
+}
+
+pub(crate) fn program_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(base) = BaseDirs::new() {
+        roots.push(base.data_local_dir().join("Programs"));
+    }
     roots.extend(
         [FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86]
             .iter()
             .filter_map(known_folder),
     );
-    Ok((roots, data.join("DiskReview").join("registry-backups")))
+    roots
 }
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         let folder = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let result = folder.to_string().ok().map(PathBuf::from);
@@ -265,13 +308,14 @@ fn stale_entry(key: &RegKey, name: &str, roots: &[PathBuf]) -> Option<RegistryEn
     definitely_missing(anchor, &path).then(|| RegistryEntry {
         name: name.into(),
         path,
+        uninstall: None,
     })
 }
 
-struct Transaction(HANDLE);
+pub(crate) struct Transaction(HANDLE);
 
 impl Transaction {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         let handle = unsafe {
             CreateTransaction(
                 ptr::null_mut(),
@@ -289,7 +333,7 @@ impl Transaction {
         Ok(Self(handle))
     }
 
-    fn key(&self, root: &RegKey, native_root: &str, name: &str) -> io::Result<RegKey> {
+    pub(crate) fn key(&self, root: &RegKey, native_root: &str, name: &str) -> io::Result<RegKey> {
         // RegOpenKeyTransactedW has no documented no-follow option. Verify the
         // resulting handle still points to the one allowed native key.
         let units: Vec<_> = OsStr::new(name).encode_wide().chain([0]).collect();
@@ -315,7 +359,7 @@ impl Transaction {
         Ok(key)
     }
 
-    fn commit(self) -> io::Result<()> {
+    pub(crate) fn commit(self) -> io::Result<()> {
         if unsafe { CommitTransaction(self.0) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -330,7 +374,7 @@ impl Drop for Transaction {
     }
 }
 
-fn native_name(key: &RegKey) -> io::Result<String> {
+pub(crate) fn native_name(key: &RegKey) -> io::Result<String> {
     // KEY_NAME_INFORMATION is a byte length followed by the UTF-16 path.
     windows::core::link!("ntdll.dll" "system" fn NtQueryKey(key: HKEY, class: u32, buffer: *mut core::ffi::c_void, length: u32, needed: *mut u32) -> i32);
     let mut data = [0u32; 512];
@@ -359,7 +403,7 @@ fn native_name(key: &RegKey) -> io::Result<String> {
 }
 
 fn clean_at(
-    root: &RegKey,
+    registry: &RegistryRoots,
     roots: &[PathBuf],
     directory: &Path,
     entries: &[RegistryEntry],
@@ -368,34 +412,58 @@ fn clean_at(
         return Err(io::Error::other("Слишком много выбранных записей реестра."));
     }
     let tx = Transaction::new()?;
-    let native_root = native_name(root)?;
-    let mut removed = Vec::new();
+    let mut verified = Vec::new();
     let mut notes = Vec::new();
     let mut seen = BTreeSet::new();
     for entry in entries {
-        if !valid_name(&entry.name) || !seen.insert(entry.name.to_ascii_lowercase()) {
+        let uninstall_record = entry.uninstall.is_some();
+        let valid = if uninstall_record {
+            uninstall::valid_name(&entry.name)
+        } else {
+            valid_name(&entry.name)
+        };
+        if !valid || !seen.insert((uninstall_record, entry.name.to_ascii_lowercase())) {
             continue;
         }
-        let result = tx.key(root, &native_root, &entry.name).and_then(|key| {
-            if stale_entry(&key, &entry.name, roots).as_ref() != Some(entry) {
+        let checked = (|| {
+            let root = registry
+                .for_entry(entry)
+                .ok_or_else(|| io::Error::other("Раздел больше недоступен."))?;
+            let key = tx.key(root, &native_name(root)?, &entry.name)?;
+            let current = if uninstall_record {
+                uninstall::stale_entry(&key, &entry.name, roots)
+            } else {
+                stale_entry(&key, &entry.name, roots)
+            };
+            if current.as_ref() != Some(entry) {
                 return Err(io::Error::other(
                     "Запись или файл изменились после проверки.",
                 ));
             }
-            // Keep the registry key, any original ACL, and its place in the
-            // tree. Remove only its one confirmed stale default value.
-            key.delete_value("")
-        });
-        match result {
-            Ok(()) => removed.push(entry.clone()),
+            Ok::<_, io::Error>(key)
+        })();
+        match checked {
+            Ok(key) => verified.push((key, entry)),
             Err(error) => note(&mut notes, entry, &error),
         }
     }
-    let count = removed.len();
+    let count = verified.len();
     let backup = if count == 0 {
         PathBuf::new()
     } else {
-        let backup = save_backup(directory, removed)?;
+        let backup = save_backup(
+            directory,
+            verified.iter().map(|(_, entry)| (*entry).clone()).collect(),
+        )?;
+        for (key, entry) in verified {
+            if let Some(registration) = &entry.uninstall {
+                for value in &registration.values {
+                    key.delete_value(&value.name)?;
+                }
+            } else {
+                key.delete_value("")?;
+            }
+        }
         tx.commit()?;
         backup
     };
@@ -436,14 +504,18 @@ fn save_backup(directory: &Path, entries: Vec<RegistryEntry>) -> io::Result<Path
         .prefix(BACKUP_PREFIX)
         .suffix(".tmp")
         .tempfile_in(directory)?;
-    serde_json::to_writer(
-        &mut file,
-        &Backup {
-            version: 1,
-            entries,
-        },
-    )
-    .map_err(io::Error::other)?;
+    let version = if entries.iter().any(|entry| entry.uninstall.is_some()) {
+        2
+    } else {
+        1
+    };
+    let bytes = serde_json::to_vec(&Backup { version, entries }).map_err(io::Error::other)?;
+    if bytes.len() as u64 > MAX_BACKUP {
+        return Err(io::Error::other(
+            "Копия слишком велика. Проверьте меньше записей за один раз.",
+        ));
+    }
+    file.write_all(&bytes)?;
     file.flush()?;
     file.as_file().sync_all()?;
     // Only complete, synchronized copies are eligible for listing and restore.
@@ -453,7 +525,7 @@ fn save_backup(directory: &Path, entries: Vec<RegistryEntry>) -> io::Result<Path
 }
 
 fn restore_at(
-    root: &RegKey,
+    registry: &RegistryRoots,
     roots: &[PathBuf],
     directory: &Path,
     path: &Path,
@@ -476,40 +548,59 @@ fn restore_at(
     let mut bytes = Vec::new();
     file.take(MAX_BACKUP + 1).read_to_end(&mut bytes)?;
     let backup: Backup = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if bytes.len() as u64 > MAX_BACKUP || backup.version != 1 || backup.entries.len() > MAX_ENTRIES
+    if bytes.len() as u64 > MAX_BACKUP
+        || !matches!(backup.version, 1 | 2)
+        || backup.entries.len() > MAX_ENTRIES
     {
         return Err(io::Error::other(
             "Формат резервной копии реестра не поддерживается.",
         ));
     }
-    let tx = Transaction::new()?;
-    let native_root = native_name(root)?;
     let mut restored = 0;
     let mut notes = Vec::new();
     for entry in &backup.entries {
-        if allowed_root(roots, &entry.name, &entry.path).is_none() {
+        let valid = if entry.uninstall.is_some() {
+            backup.version == 2 && uninstall::valid_backup(entry, roots)
+        } else {
+            allowed_root(roots, &entry.name, &entry.path).is_some()
+        };
+        if !valid {
             return Err(io::Error::other(
                 "Резервная копия содержит неподдерживаемую запись.",
             ));
         }
-        let result = tx.key(root, &native_root, &entry.name).and_then(|key| {
+    }
+    for entry in &backup.entries {
+        let result = (|| {
+            let root = registry
+                .for_entry(entry)
+                .ok_or_else(|| io::Error::other("Раздел больше недоступен."))?;
+            let tx = Transaction::new()?;
+            let key = tx.key(root, &native_name(root)?, &entry.name)?;
             let shape = key.query_info()?;
             if shape.values != 0 || shape.sub_keys != 0 {
                 return Err(io::Error::other("В записи уже есть данные."));
             }
-            let path = entry
-                .path
-                .to_str()
-                .ok_or_else(|| io::Error::other("В копии повреждён путь."))?;
-            key.set_value("", &path)
-        });
+            if let Some(registration) = &entry.uninstall {
+                for value in &registration.values {
+                    let raw = uninstall::raw(value)
+                        .ok_or_else(|| io::Error::other("Некорректное значение копии."))?;
+                    key.set_raw_value(&value.name, &raw)?;
+                }
+            } else {
+                let path = entry
+                    .path
+                    .to_str()
+                    .ok_or_else(|| io::Error::other("В копии повреждён путь."))?;
+                key.set_value("", &path)?;
+            }
+            drop(key);
+            tx.commit()
+        })();
         match result {
             Ok(()) => restored += 1,
             Err(error) => note(&mut notes, entry, &error),
         }
-    }
-    if restored > 0 {
-        tx.commit()?;
     }
     Ok(RegistryRestore {
         restored,
@@ -560,10 +651,18 @@ mod tests {
             let entry = RegistryEntry {
                 name: name.into(),
                 path: self.installed.join(name),
+                uninstall: None,
             };
             let (key, _) = self.root.create_subkey(name).unwrap();
             key.set_value("", &entry.path.to_str().unwrap()).unwrap();
             (entry, key)
+        }
+
+        fn registry(&self) -> RegistryRoots {
+            RegistryRoots {
+                app_paths: Some(HKCU.open_subkey(&self.tree).unwrap()),
+                uninstall: Some(HKCU.open_subkey(&self.tree).unwrap()),
+            }
         }
 
         fn roots(&self) -> &[PathBuf] {
@@ -591,7 +690,7 @@ mod tests {
         changed_key.set_value("Path", &"new-data").unwrap();
 
         let result = clean_at(
-            &fixture.root,
+            &fixture.registry(),
             fixture.roots(),
             &fixture.copies,
             &[stale.clone(), present.clone(), changed.clone()],
@@ -622,7 +721,7 @@ mod tests {
         );
 
         let restored = restore_at(
-            &fixture.root,
+            &fixture.registry(),
             fixture.roots(),
             &fixture.copies,
             &result.backup,
@@ -638,7 +737,7 @@ mod tests {
 
         key.set_value("", &"new default value").unwrap();
         let repeated = restore_at(
-            &fixture.root,
+            &fixture.registry(),
             fixture.roots(),
             &fixture.copies,
             &result.backup,
@@ -646,6 +745,80 @@ mod tests {
         .unwrap();
         assert_eq!((repeated.restored, repeated.skipped), (0, 1));
         assert_eq!(key.get_value::<String, _>("").unwrap(), "new default value");
+    }
+
+    #[test]
+    fn stale_uninstall_registration_preserves_every_supported_value_and_refuses_conflict() {
+        let fixture = Fixture::new();
+        let name = "Removed-Demo";
+        let (key, _) = fixture.root.create_subkey(name).unwrap();
+        let install = fixture.installed.join("removed app");
+        let command = format!("\"{}\" /quiet", install.join("uninstall.exe").display());
+        key.set_value("DisplayName", &"Removed Demo").unwrap();
+        key.set_value("InstallLocation", &install.to_str().unwrap())
+            .unwrap();
+        key.set_value("UninstallString", &command).unwrap();
+        key.set_value("EstimatedSize", &42u32).unwrap();
+        key.set_value("Publisher", &"Example").unwrap();
+        let entry = uninstall::stale_entry(&key, name, fixture.roots()).unwrap();
+        let copy_names = [
+            "DisplayName",
+            "InstallLocation",
+            "UninstallString",
+            "EstimatedSize",
+            "Publisher",
+        ];
+        let before: Vec<_> = copy_names
+            .iter()
+            .map(|name| key.get_raw_value(name).unwrap())
+            .collect();
+
+        fs::create_dir(&install).unwrap();
+        assert!(uninstall::stale_entry(&key, name, fixture.roots()).is_none());
+        fs::remove_dir(&install).unwrap();
+        key.set_value("WindowsInstaller", &1u32).unwrap();
+        assert!(uninstall::stale_entry(&key, name, fixture.roots()).is_none());
+        key.delete_value("WindowsInstaller").unwrap();
+
+        let result = clean_at(
+            &fixture.registry(),
+            fixture.roots(),
+            &fixture.copies,
+            &[entry],
+        )
+        .unwrap();
+        assert_eq!(result.removed, 1, "{:?}", result.notes);
+        assert_eq!(key.query_info().unwrap().values, 0);
+        key.set_value("DisplayName", &"New application").unwrap();
+        let conflict = restore_at(
+            &fixture.registry(),
+            fixture.roots(),
+            &fixture.copies,
+            &result.backup,
+        )
+        .unwrap();
+        assert_eq!((conflict.restored, conflict.skipped), (0, 1));
+        assert_eq!(
+            key.get_value::<String, _>("DisplayName").unwrap(),
+            "New application"
+        );
+        key.delete_value("DisplayName").unwrap();
+        let restored = restore_at(
+            &fixture.registry(),
+            fixture.roots(),
+            &fixture.copies,
+            &result.backup,
+        )
+        .unwrap();
+        assert_eq!(
+            (restored.restored, restored.skipped),
+            (1, 0),
+            "{:?}",
+            restored.notes
+        );
+        for (name, previous) in copy_names.iter().zip(before) {
+            assert_eq!(key.get_raw_value(name).unwrap(), previous);
+        }
     }
 
     #[test]
@@ -657,7 +830,7 @@ mod tests {
         fs::write(&blocked, []).unwrap();
         assert!(
             clean_at(
-                &fixture.root,
+                &fixture.registry(),
                 fixture.roots(),
                 &blocked.join("copies"),
                 &[entry]

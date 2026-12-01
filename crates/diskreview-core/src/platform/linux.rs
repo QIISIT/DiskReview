@@ -25,6 +25,7 @@ pub fn extra_chromium(base: &BaseDirs) -> Vec<(PathBuf, &'static str)> {
                 .join(".var/app/org.chromium.Chromium/cache/chromium"),
             "Chromium",
         ),
+        (base.cache_dir().join("google-chrome-beta"), "Chrome Beta"),
     ]
 }
 
@@ -41,16 +42,36 @@ pub fn firefox_locations(base: &BaseDirs, deep: bool) -> Vec<PathBuf> {
     roots
 }
 
-pub fn deep_cleanup_sources(base: &BaseDirs) -> [Source; 2] {
+pub fn deep_cleanup_sources(base: &BaseDirs) -> [Source; 5] {
     [
         Source {
+            mask: None,
             root: base.config_dir().join("discord/Cache/Cache_Data"),
             label: "Discord",
             kind: SourceKind::ChromiumApp,
         },
         Source {
+            mask: None,
             root: base.config_dir().join("discordcanary/Cache/Cache_Data"),
             label: "Discord Canary",
+            kind: SourceKind::ChromiumApp,
+        },
+        Source {
+            root: base.config_dir().join("Slack/Cache/Cache_Data"),
+            mask: None,
+            label: "Slack",
+            kind: SourceKind::ChromiumApp,
+        },
+        Source {
+            root: base.config_dir().join("Code/Cache/Cache_Data"),
+            mask: None,
+            label: "Visual Studio Code",
+            kind: SourceKind::ChromiumApp,
+        },
+        Source {
+            root: base.config_dir().join("Code - Insiders/Cache/Cache_Data"),
+            mask: None,
+            label: "Visual Studio Code Insiders",
             kind: SourceKind::ChromiumApp,
         },
     ]

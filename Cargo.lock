@@ -1105,6 +1105,7 @@ dependencies = [
 name = "diskreview-desktop"
 version = "0.1.7"
 dependencies = [
+ "base64",
  "directories",
  "diskreview-core",
  "flate2",
@@ -1119,6 +1120,7 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
  "winreg",
+ "zbus",
 ]
 
 [[package]]

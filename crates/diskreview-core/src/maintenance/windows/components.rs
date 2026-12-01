@@ -1,4 +1,4 @@
-use super::{powershell, run_elevated, system_dir};
+use super::{Removal, powershell, run_elevated, system_dir};
 use crate::maintenance::{Component, Failure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::ffi::OsStr;
@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 const ONEDRIVE_ADMIN: &str = include_str!("scripts/remove-onedrive.ps1");
 const CORTANA_ADMIN: &str = include_str!("scripts/remove-cortana.ps1");
 
-pub(super) fn remove(component: Component, elevated: bool) -> Result<String, Failure> {
+pub(super) fn remove(component: Component, elevated: bool) -> Result<Removal, Failure> {
     if elevated {
         return elevated_remove(component).map_err(Failure::from);
     }
@@ -20,7 +20,7 @@ pub(super) fn remove(component: Component, elevated: bool) -> Result<String, Fai
     })
 }
 
-fn elevated_remove(component: Component) -> Result<String, String> {
+fn elevated_remove(component: Component) -> Result<Removal, String> {
     let script = match component {
         Component::OneDrive => ONEDRIVE_ADMIN,
         Component::Cortana => CORTANA_ADMIN,
@@ -60,11 +60,13 @@ fn valid_sid(sid: &str) -> bool {
         })
 }
 
-fn elevated_result(component: Component, code: u32) -> Result<String, String> {
+fn elevated_result(component: Component, code: u32) -> Result<Removal, String> {
     let name = component.label();
     match code {
-        0 => Ok(format!("PowerShell подтвердил удаление {name}.")),
-        3 => Ok(format!("{name} уже отсутствует.")),
+        0 => Ok(Removal::verified(format!(
+            "PowerShell подтвердил удаление {name}."
+        ))),
+        3 => Ok(Removal::unconfirmed(format!("{name} уже отсутствует."))),
         4 => Err(format!(
             "Windows защищает пакет {name} или вернула несколько записей."
         )),
@@ -86,7 +88,7 @@ fn elevated_result(component: Component, code: u32) -> Result<String, String> {
     }
 }
 
-fn standard_remove(component: Component) -> Result<String, String> {
+fn standard_remove(component: Component) -> Result<Removal, String> {
     if let Component::OneDrive = component {
         let winget = directories::BaseDirs::new()
             .ok_or("Профиль Windows недоступен.")?
@@ -151,9 +153,9 @@ fn standard_remove(component: Component) -> Result<String, String> {
 
 const WINGET_NO_APPLICATIONS_FOUND: u32 = 0x8A150014;
 
-fn onedrive_result(code: u32, check: Option<u32>) -> Result<String, String> {
+fn onedrive_result(code: u32, check: Option<u32>) -> Result<Removal, String> {
     match (code, check) {
-        (0, Some(WINGET_NO_APPLICATIONS_FOUND)) => Ok("OneDrive удалён.".into()),
+        (0, Some(WINGET_NO_APPLICATIONS_FOUND)) => Ok(Removal::verified("OneDrive удалён.")),
         (0, Some(0)) => Err(
             "Деинсталлятор завершился. OneDrive по-прежнему в списке установленных приложений."
                 .into(),
@@ -167,23 +169,23 @@ fn onedrive_result(code: u32, check: Option<u32>) -> Result<String, String> {
         (WINGET_NO_APPLICATIONS_FOUND, _) => {
             Err("WinGet не обнаружил OneDrive. PowerShell может проверить записи установленных программ.".into())
         }
-        (0x800704C7 | 0x8A15010C, _) => Ok("Удаление OneDrive отменено.".into()),
+        (0x800704C7 | 0x8A15010C, _) => Ok(Removal::unconfirmed("Удаление OneDrive отменено.")),
         (code, _) => Err(format!(
             "Деинсталлятор OneDrive завершился с кодом 0x{code:08X}."
         )),
     }
 }
 
-fn appx_result(component: Component, status: &str) -> Result<String, String> {
+fn appx_result(component: Component, status: &str) -> Result<Removal, String> {
     match status {
-        "removed" => Ok(format!(
+        "removed" => Ok(Removal::verified(format!(
             "Приложение {} удалено из текущего профиля.",
             component.label()
-        )),
-        "absent" => Ok(format!(
+        ))),
+        "absent" => Ok(Removal::unconfirmed(format!(
             "Приложение {} уже отсутствует в текущем профиле.",
             component.label()
-        )),
+        ))),
         "protected" => Err("Пакет защищён Windows или запись неоднозначна.".into()),
         _ => Err("Windows не подтвердила удаление. Проверьте список приложений.".into()),
     }
@@ -196,7 +198,9 @@ mod component_tests {
     #[test]
     fn onedrive_reports_absence_after_uninstall_and_errors_for_unconfirmed_results() {
         assert_eq!(
-            onedrive_result(0, Some(WINGET_NO_APPLICATIONS_FOUND)).unwrap(),
+            onedrive_result(0, Some(WINGET_NO_APPLICATIONS_FOUND))
+                .unwrap()
+                .message,
             "OneDrive удалён."
         );
         assert!(onedrive_result(0, Some(0)).is_err());
@@ -205,6 +209,7 @@ mod component_tests {
         assert!(
             onedrive_result(0x800704C7, None)
                 .unwrap()
+                .message
                 .contains("отменено")
         );
         assert!(
@@ -212,6 +217,18 @@ mod component_tests {
                 .unwrap_err()
                 .contains("не обнаружил")
         );
+    }
+
+    #[test]
+    fn reports_leftovers_only_after_confirmed_removal() {
+        assert!(
+            onedrive_result(0, Some(WINGET_NO_APPLICATIONS_FOUND))
+                .unwrap()
+                .verified
+        );
+        assert!(!onedrive_result(0x800704C7, None).unwrap().verified);
+        assert!(appx_result(Component::Cortana, "removed").unwrap().verified);
+        assert!(!appx_result(Component::Cortana, "absent").unwrap().verified);
     }
 
     #[test]
@@ -276,11 +293,13 @@ mod component_tests {
         assert!(
             appx_result(Component::Cortana, "removed")
                 .unwrap()
+                .message
                 .contains("удалено")
         );
         assert!(
             appx_result(Component::Cortana, "absent")
                 .unwrap()
+                .message
                 .contains("отсутствует")
         );
         assert!(appx_result(Component::Cortana, "protected").is_err());

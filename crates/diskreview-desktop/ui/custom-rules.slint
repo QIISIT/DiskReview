@@ -1,0 +1,63 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+
+export struct CustomRuleRow {
+    folder: string,
+    masks: string,
+}
+
+export component CustomRules inherits VerticalLayout {
+    in property <[CustomRuleRow]> rules;
+    in property <string> status;
+    in property <bool> enabled;
+    callback add(string, string) -> bool;
+    callback remove(string);
+
+    spacing: 10px;
+    Text {
+        text: "Глубокая проверка ищет совпадения в выбранной папке. Найденные по своим правилам файлы нужно отметить вручную.";
+        color: Colors.mute;
+        wrap: word-wrap;
+    }
+    Text { text: "Полный путь к папке в домашнем профиле"; color: Colors.ink; }
+    folder := LineEdit { enabled: root.enabled; }
+    Text { text: "Маски имён через «;»"; color: Colors.ink; }
+    masks := LineEdit { enabled: root.enabled; placeholder-text: "*.log;report-??.tmp"; }
+    HorizontalLayout {
+        Action {
+            label: "Добавить правило";
+            primary: true;
+            enabled: root.enabled && folder.text != "" && masks.text != "";
+            clicked => {
+                if root.add(folder.text, masks.text) {
+                    folder.text = "";
+                    masks.text = "";
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Text { text: root.status; color: Colors.ink; wrap: word-wrap; }
+    ListView {
+        vertical-stretch: 1;
+        for item in root.rules : Rectangle {
+            height: 60px;
+            background: Colors.panel;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: item.folder; color: Colors.ink; overflow: elide; }
+                    Text { text: item.masks; color: Colors.mute; overflow: elide; }
+                }
+                Action {
+                    label: "Убрать правило";
+                    enabled: root.enabled;
+                    clicked => { root.remove(item.folder); }
+                }
+            }
+        }
+    }
+}

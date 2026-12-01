@@ -1,8 +1,9 @@
 use crate::{
-    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, PlanRow, RegistryRow,
-    ServiceRow, SystemRow,
+    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, PlanRow,
+    RegistryRow, ServiceRow, SystemRow,
 };
 use diskreview_core::{
+    custom_rules::CustomRule,
     inventory::{self, Inventory},
     maintenance::{self, Action, Component, Service, ServiceList},
     operations::{self, Batch, Outcome},
@@ -18,7 +19,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAGE: usize = 80;
 type RegistryScan = Result<Vec<RegistryEntry>, String>;
@@ -30,7 +31,10 @@ enum Event {
     RegistryApplied(Result<String, String>, RegistryScan),
     InventoryUpdated(Inventory),
     Services(Result<ServiceList, String>),
-    MaintenanceResult(Result<String, maintenance::Failure>, Option<String>),
+    MaintenanceResult(
+        Result<maintenance::Outcome, maintenance::Failure>,
+        Option<String>,
+    ),
     Maintained(Option<Inventory>),
     Cleaned(Result<Batch, String>),
 }
@@ -62,9 +66,11 @@ struct Controller {
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
     maintenance_notes: Vec<String>,
+    leftovers: Option<maintenance::LeftoverReport>,
     page: usize,
     job: Option<Job>,
     instance: Option<crate::instance::Instance>,
+    last_schedule_poll: Option<Instant>,
     _timer: Timer,
 }
 
@@ -124,6 +130,62 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 controller.borrow_mut().poll(&window);
             }
         });
+
+    refresh_custom_rules(window, shared.borrow().state.as_ref());
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_custom_rule_add(move |folder, masks| {
+        let Some(window) = weak.upgrade() else {
+            return false;
+        };
+        let controller = app.borrow();
+        let result = controller
+            .state
+            .as_ref()
+            .ok_or_else(|| "Профиль недоступен.".to_owned())
+            .and_then(|state| {
+                CustomRule::new(PathBuf::from(folder.as_str().trim()), masks.as_str())
+                    .map_err(|error| error.to_string())
+                    .and_then(|rule| {
+                        state
+                            .add_custom_rule(rule)
+                            .map_err(|error| error.to_string())
+                    })
+            });
+        match result {
+            Ok(()) => {
+                refresh_custom_rules(&window, controller.state.as_ref());
+                window.set_custom_rule_status(
+                    "Правило сохранено. Запустите глубокую проверку.".into(),
+                );
+                true
+            }
+            Err(error) => {
+                window.set_custom_rule_status(error.into());
+                false
+            }
+        }
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_custom_rule_remove(move |folder| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let controller = app.borrow();
+        let Some(state) = &controller.state else {
+            return;
+        };
+        match state.remove_custom_rule(Path::new(folder.as_str())) {
+            Ok(()) => {
+                refresh_custom_rules(&window, Some(state));
+                window.set_custom_rule_status(
+                    "Правило удалено. Найденные ранее файлы по нему не будут перемещены.".into(),
+                );
+            }
+            Err(error) => window.set_custom_rule_status(error.to_string().into()),
+        }
+    });
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -283,7 +345,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             if ctrl.job.is_none() && window.get_native_windows() && window.get_section() == 9 {
                 ctrl.launch(
                     &window,
-                    "Проверяем пути запуска…",
+                    "Проверяем записи запуска и удаления…",
                     |_, _| Event::RegistryScanned(registry_cleanup::scan()),
                 );
                 window.set_cancelable(false);
@@ -549,6 +611,23 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
 
     let app = shared.clone();
     let weak = window.as_weak();
+    window.on_leftover_location(move |id| {
+        let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) else {
+            return;
+        };
+        let controller = app.borrow();
+        if let Some(maintenance::Leftover::Folder(path)) = controller
+            .leftovers
+            .as_ref()
+            .and_then(|report| report.entries.get(id))
+            && let Err(error) = maintenance::open_leftover_folder(path)
+        {
+            window.set_status(format!("Папка недоступна: {error}").into());
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
     window.on_inventory_uninstall(move || {
         if let Some(window) = weak.upgrade() {
             let mut ctrl = app.borrow_mut();
@@ -762,17 +841,33 @@ impl Controller {
             },
             None => Vec::new(),
         };
+        let custom = match (&self.state, depth) {
+            (Some(state), Depth::Deep) => match state.custom_rules() {
+                Ok(rules) => rules,
+                Err(error) => {
+                    window.set_status(format!("Не удалось прочитать свои правила: {error}").into());
+                    return;
+                }
+            },
+            _ => Vec::new(),
+        };
         self.exclusions = exclusions.clone();
         self.refresh_exclusions(window);
         self.launch(
             window,
             "Ищем файлы для очистки…",
             move |stop, send| {
-                let report = scan::cleanup_scan(depth, &exclusions, stop, |source, entries| {
-                    let _ = send.try_send(Event::Progress(format!(
-                        "Проверяем {source} · записей: {entries}"
-                    )));
-                });
+                let report = scan::cleanup_scan_with_rules(
+                    depth,
+                    &exclusions,
+                    &custom,
+                    stop,
+                    |source, entries| {
+                        let _ = send.try_send(Event::Progress(format!(
+                            "Проверяем {source} · записей: {entries}"
+                        )));
+                    },
+                );
                 let registry = (cfg!(target_os = "windows")
                     && depth == Depth::Deep
                     && !stop.load(Ordering::Relaxed))
@@ -852,7 +947,7 @@ impl Controller {
             Ok(entries) => {
                 self.registry_entries = entries;
                 if self.registry_entries.is_empty() {
-                    "Устаревшие пути запуска не найдены.".to_owned()
+                    "Устаревшие записи запуска и удаления не найдены.".to_owned()
                 } else {
                     format!(
                         "Записей к проверке: {}. Отметьте нужные позиции.",
@@ -892,7 +987,7 @@ impl Controller {
         window.set_registry_rows(model(self.registry_entries.iter().enumerate().map(
             |(id, row)| RegistryRow {
                 id: id as i32,
-                name: row.name.as_str().into(),
+                name: row.label().into(),
                 path: path_text(Some(&row.path)),
                 chosen: self.registry_marked.contains(&id),
             },
@@ -976,6 +1071,7 @@ impl Controller {
         if window.get_section() == 5 {
             window.set_cleanup_message(message.into());
         } else {
+            window.set_operation_has_leftovers(false);
             window.set_operation_title("Перенос в корзину".into());
             window.set_operation_message(message.into());
             window.set_operation_can_retry(false);
@@ -1001,7 +1097,7 @@ impl Controller {
                     Action::Service { .. } => Some("Изменение службы".into()),
                     _ => None,
                 };
-                let result = maintenance::perform(action, stop, |message| {
+                let result = maintenance::perform_with_review(action, stop, |message| {
                     let _ = send.try_send(Event::Progress(message.into()));
                 });
                 let refresh = refresh && result.is_ok() && !stop.load(Ordering::Relaxed);
@@ -1009,6 +1105,25 @@ impl Controller {
                 Event::Maintained(refresh.then(|| inventory::read(stop, |_| {})))
             },
         );
+    }
+
+    fn show_leftovers(window: &AppWindow, report: &maintenance::LeftoverReport) {
+        window.set_has_leftover_report(true);
+        window.set_leftover_app(report.name.as_str().into());
+        window.set_leftover_notes(report.notes.join("\n").into());
+        window.set_leftover_entries(model(report.entries.iter().enumerate().map(
+            |(id, entry)| {
+                let (location, is_folder) = match entry {
+                    maintenance::Leftover::Folder(path) => (path_text(Some(path)), true),
+                    maintenance::Leftover::Registry(key) => (key.as_str().into(), false),
+                };
+                LeftoverRow {
+                    id: id as i32,
+                    location,
+                    is_folder,
+                }
+            },
+        )));
     }
 
     fn confirm(
@@ -1065,6 +1180,33 @@ impl Controller {
             .is_some_and(|instance| instance.take_raise_request())
         {
             raise_window(window);
+        }
+        if self.job.is_none()
+            && window.get_native_profile()
+            && window.get_section() != 5
+            && self.pending.is_none()
+            && self.pending_personal.is_none()
+            && self
+                .last_schedule_poll
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+        {
+            self.last_schedule_poll = Some(Instant::now());
+            if self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.take_scheduled_review().unwrap_or(false))
+            {
+                if self.marked.is_empty() {
+                    window.set_section(1);
+                    self.start(window, Depth::Quick);
+                } else {
+                    window.set_section(1);
+                    window.set_status(
+                        "Открыт текущий выбор. Для нового результата запустите быструю очистку."
+                            .into(),
+                    );
+                }
+            }
         }
         let Some(job) = &self.job else {
             return;
@@ -1202,8 +1344,16 @@ impl Controller {
                     return;
                 }
                 Ok(Event::MaintenanceResult(result, title)) => {
+                    window.set_operation_has_leftovers(false);
                     let (message, retry) = match result {
-                        Ok(message) => (message, None),
+                        Ok(outcome) => {
+                            if let Some(report) = outcome.leftovers {
+                                Self::show_leftovers(window, &report);
+                                self.leftovers = Some(report);
+                                window.set_operation_has_leftovers(true);
+                            }
+                            (outcome.message, None)
+                        }
                         Err(failure) => (
                             failure.message,
                             failure
@@ -1537,7 +1687,7 @@ impl Controller {
                     } else if only_proven {
                         scan::preselect_for_cleanup(row.category, row.rule.as_deref())
                     } else {
-                        row.category != Category::CrashReports
+                        !matches!(row.category, Category::CrashReports | Category::Custom)
                     };
                     in_scope && self.candidate(*id).is_some()
                 })
@@ -1885,12 +2035,10 @@ fn kind_id(status: Status) -> i32 {
 }
 
 fn file_status(row: &Row, status: Status) -> &'static str {
-    if status == Status::Cache
-        && matches!(row.category, Category::Temporary | Category::CrashReports)
-    {
-        "Можно перенести"
-    } else {
-        status.label()
+    match (status, row.category) {
+        (Status::Cache, Category::Custom) => "Совпадает с маской",
+        (Status::Cache, Category::Temporary | Category::CrashReports) => "Можно перенести",
+        _ => status.label(),
     }
 }
 
@@ -1907,6 +2055,21 @@ fn file_group(row: &Row) -> FileGroup {
     (row.category, row.source)
 }
 
+fn refresh_custom_rules(window: &AppWindow, profile: Option<&State>) {
+    let Some(profile) = profile else {
+        return;
+    };
+    match profile.custom_rules() {
+        Ok(rules) => {
+            window.set_custom_rules(model(rules.iter().map(|rule| crate::CustomRuleRow {
+                folder: path_text(Some(rule.folder())),
+                masks: rule.masks().into(),
+            })))
+        }
+        Err(error) => window.set_custom_rule_status(error.to_string().into()),
+    }
+}
+
 fn group_name((category, source): FileGroup) -> String {
     match category {
         Category::WebCache => format!("Веб-кэш · {source}"),
@@ -1914,6 +2077,7 @@ fn group_name((category, source): FileGroup) -> String {
         Category::Temporary => "Временные файлы".into(),
         Category::ApplicationCache => format!("Кэш программы · {source}"),
         Category::CrashReports => "Дампы сбоев · Windows".into(),
+        Category::Custom => "По своим правилам".into(),
         Category::Other => source.into(),
     }
 }
@@ -1975,7 +2139,7 @@ fn display_name(row: &Row) -> String {
     }
 }
 
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} Б");
     }

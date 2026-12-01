@@ -3,6 +3,7 @@
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 compile_error!("DiskReview supports Linux and Windows");
 
+pub mod custom_rules;
 pub mod inventory;
 pub mod maintenance;
 pub mod operations;
@@ -11,4 +12,6 @@ mod recycle;
 pub mod registry_cleanup;
 mod rules;
 pub mod scan;
+#[cfg(windows)]
+pub mod startup;
 pub mod state;
