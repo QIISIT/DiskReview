@@ -65,7 +65,7 @@ export component RegistryCleanup inherits VerticalLayout {
         Rectangle { horizontal-stretch: 1; }
     }
     Text {
-        text: "DiskReview проверяет устаревшие пути запуска программ в реестре текущего пользователя. Перед удалением он сохраняет копию.";
+        text: "DiskReview проверяет устаревшие пути запуска и записи удаления в реестре текущего пользователя. Перед очисткой он сохраняет копию значений.";
         color: Colors.mute; wrap: word-wrap;
     }
     if root.message != "" : Text { text: root.message; color: Colors.ink; wrap: word-wrap; }
@@ -109,7 +109,7 @@ export component RegistryCleanup inherits VerticalLayout {
         }
     }
     if root.confirmation != 0 : ConfirmAction {
-        heading: root.confirmation == 1 ? "Удалить выбранные пути запуска?" : "Восстановить выбранную копию?";
+        heading: root.confirmation == 1 ? "Очистить выбранные записи реестра?" : "Восстановить выбранную копию?";
         detail: root.confirmation == 1 ? "DiskReview повторно проверит выбранные записи и сохранит копию перед удалением." :
             "Восстановление добавит значения, которые отсутствуют в реестре.";
         confirm-label: root.confirmation == 1 ? "Удалить записи" : "Восстановить";

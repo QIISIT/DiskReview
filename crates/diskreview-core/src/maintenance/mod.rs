@@ -183,11 +183,36 @@ pub fn services() -> Result<ServiceList, String> {
     linux::services()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Leftover {
+    Folder(std::path::PathBuf),
+    Registry(String),
+}
+
+pub struct LeftoverReport {
+    pub name: String,
+    pub entries: Vec<Leftover>,
+    pub notes: Vec<String>,
+}
+
+pub struct Outcome {
+    pub message: String,
+    pub leftovers: Option<LeftoverReport>,
+}
+
 pub fn perform(
     action: Action,
     stop: &AtomicBool,
     progress: impl FnMut(&str),
 ) -> Result<String, Failure> {
+    perform_with_review(action, stop, progress).map(|outcome| outcome.message)
+}
+
+pub fn perform_with_review(
+    action: Action,
+    stop: &AtomicBool,
+    progress: impl FnMut(&str),
+) -> Result<Outcome, Failure> {
     #[cfg(target_os = "windows")]
     {
         return windows::perform(action, stop, progress);
@@ -196,6 +221,19 @@ pub fn perform(
     {
         let _ = (action, stop, progress);
         Err(Failure::from("Это действие доступно в Windows.".to_owned()))
+    }
+}
+
+pub fn open_leftover_folder(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return windows::open_leftover_folder(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Доступно в Windows.",
+        ))
     }
 }
 

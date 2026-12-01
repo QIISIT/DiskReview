@@ -2,6 +2,13 @@ import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
 import { CleanupCategories, CleanupCategoryRow, RegistryCleanup, RegistryRow } from "cleanup.slint";
 export { CleanupCategoryRow, RegistryRow }
+import { CustomRules, CustomRuleRow } from "custom-rules.slint";
+export { CustomRuleRow }
+import { StartupManager, StartupRow } from "startup.slint";
+export { StartupRow }
+import { LeftoverRow, LeftoverReview } from "leftovers.slint";
+export { LeftoverRow }
+import { ScanSchedule } from "schedule.slint";
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
 import { ChartRow, ConfirmAction, InventoryView, ServiceRow, ServicesView, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
@@ -224,6 +231,23 @@ export component AppWindow inherits Window {
     in property <[string]> component-names;
     in property <[string]> component-effects;
     in-out property <int> settings-tab;
+    in property <[StartupRow]> startup-entries;
+    in property <[StartupRow]> startup-backups;
+    in property <string> startup-status;
+    in property <bool> startup-busy;
+    callback startup_refresh();
+    callback startup_change(int, int);
+    in property <[CustomRuleRow]> custom-rules;
+    in property <string> custom-rule-status;
+    callback custom_rule_add(string, string) -> bool;
+    callback custom_rule_remove(string);
+    in-out property <bool> schedule-enabled;
+    in-out property <int> schedule-frequency;
+    in-out property <string> schedule-time;
+    in property <bool> schedule-saving;
+    in property <bool> schedule-available;
+    in property <string> schedule-status;
+    callback schedule_apply(bool, int, string);
     in-out property <bool> update-auto;
     in property <bool> update-auto-available;
     in property <bool> update-busy;
@@ -241,6 +265,12 @@ export component AppWindow inherits Window {
     in property <string> operation-title;
     in property <string> operation-message;
     in property <bool> operation-can-retry;
+    in property <bool> operation-has-leftovers;
+    in property <bool> has-leftover-report;
+    in property <[LeftoverRow]> leftover-entries;
+    in property <string> leftover-app;
+    in property <string> leftover-notes;
+    callback leftover_location(int);
     callback operation_retry();
     callback show_operation_result();
     show_operation_result => { operation_popup.show(); }
@@ -318,11 +348,11 @@ export component AppWindow inherits Window {
                         text: root.section == 0 ? "Состояние диска" :
                             root.section == 1 ? "Очистка файлов" :
                             root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : "Настройки") :
+                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : root.settings-tab == 7 ? "Расписание проверки" : root.settings-tab == 8 ? "Свои правила" : root.settings-tab == 9 ? "Автозапуск Windows" : "Настройки") :
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
-                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : "Журнал";
+                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
@@ -335,12 +365,21 @@ export component AppWindow inherits Window {
                         clicked => { root.settings_requested(0); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
+                        label: "Расписание";
+                        clicked => { root.settings_requested(7); }
+                    }
+                    if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
                         label: "Обновления";
                         clicked => { root.settings_requested(6); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
                         label: "Оформление";
                         clicked => { root.settings_requested(5); }
+                    }
+                    if root.section == 6 && root.native-windows && root.has-leftover-report : Action {
+                        label: "Последние остатки";
+                        enabled: !root.busy;
+                        clicked => { root.section_requested(10); }
                     }
                     if (root.section == 6 || root.section == 7 || root.busy) && (!root.busy || root.cancelable) : Action {
                         label: root.busy ? "Остановить" : "Обновить";
@@ -648,6 +687,34 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.section == 3 && root.settings-tab == 9 && root.native-windows : StartupManager {
+                    entries: root.startup-entries;
+                    backups: root.startup-backups;
+                    status: root.startup-status;
+                    busy: root.startup-busy;
+                    reload => { root.startup_refresh(); }
+                    change(id, action) => { root.startup_change(id, action); }
+                }
+
+                if root.section == 3 && root.settings-tab == 8 : CustomRules {
+                    rules: root.custom-rules;
+                    status: root.custom-rule-status;
+                    enabled: !root.busy && root.native-profile;
+                    add(path, masks) => { return root.custom_rule_add(path, masks); }
+                    remove(path) => { root.custom_rule_remove(path); }
+                }
+
+                if root.section == 3 && root.settings-tab == 7 : ScanSchedule {
+                    vertical-stretch: 1;
+                    active <=> root.schedule-enabled;
+                    frequency <=> root.schedule-frequency;
+                    time <=> root.schedule-time;
+                    saving: root.schedule-saving;
+                    available: root.schedule-available;
+                    status: root.schedule-status;
+                    apply(active, frequency, time) => { root.schedule_apply(active, frequency, time); }
+                }
+
                 if root.section == 3 && root.settings-tab == 6 : UpdateSettings {
                     vertical-stretch: 1;
                     version: root.update-version;
@@ -700,6 +767,15 @@ export component AppWindow inherits Window {
                 if root.section == 3 && (root.settings-tab == 0 || (root.settings-tab < 5 && root.settings-tab != 3 && !root.native-windows)) : VerticalLayout {
                     vertical-stretch: 1;
                     spacing: 12px;
+                    HorizontalLayout {
+                        Action { label: "Свои правила очистки"; enabled: !root.busy; clicked => { root.settings_requested(8); } }
+                        if root.native-windows : Action {
+                            label: "Автозапуск";
+                            enabled: !root.busy;
+                            clicked => { root.settings_requested(9); root.startup_refresh(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
                     Text { text: "Защита файлов"; font-size: 17px; font-weight: 650; color: Colors.ink; }
                     Text {
                         text: "Исключённые файлы и папки защищены при следующей проверке.";
@@ -774,6 +850,14 @@ export component AppWindow inherits Window {
                     enabled: !root.busy;
                     confirmed => { root.confirm_maintenance(); }
                     cancelled => { root.cancel_maintenance(); }
+                }
+
+                if root.section == 10 && root.native-windows : LeftoverReview {
+                    name: root.leftover-app;
+                    notes: root.leftover-notes;
+                    entries: root.leftover-entries;
+                    back => { root.section_requested(6); }
+                    open(id) => { root.leftover_location(id); }
                 }
 
                 if root.section == 9 && root.native-windows : RegistryCleanup {
@@ -913,8 +997,13 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     Action {
                         label: "Понятно";
-                        primary: !root.operation-can-retry;
+                        primary: !root.operation-can-retry && !root.operation-has-leftovers;
                         clicked => { operation_popup.close(); }
+                    }
+                    if root.operation-has-leftovers : Action {
+                        label: "Посмотреть остатки";
+                        primary: true;
+                        clicked => { operation_popup.close(); root.section_requested(10); }
                     }
                     if root.operation-can-retry : Action {
                         label: "Запросить права администратора";

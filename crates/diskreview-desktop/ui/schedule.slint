@@ -1,0 +1,57 @@
+import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+
+export component ScanSchedule inherits VerticalLayout {
+    in-out property <bool> active;
+    in-out property <int> frequency;
+    in-out property <string> time;
+    in property <bool> saving;
+    in property <bool> available;
+    in property <string> status;
+    callback apply(bool, int, string);
+
+    spacing: 15px;
+    Text {
+        text: "Быстрая проверка ищет файлы и показывает уведомление. Перенос в корзину требует вашего подтверждения.";
+        color: Colors.mute;
+        wrap: word-wrap;
+    }
+    CheckBox {
+        text: "Проверять по расписанию";
+        checked <=> root.active;
+        enabled: root.available && !root.saving;
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: "Периодичность"; color: Colors.ink; }
+            ComboBox {
+                model: ["Каждый день", "Каждый понедельник"];
+                current-index <=> root.frequency;
+                enabled: root.active && root.available && !root.saving;
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: "Местное время (ЧЧ:ММ)"; color: Colors.ink; }
+            LineEdit {
+                text <=> root.time;
+                placeholder-text: "18:00";
+                enabled: root.active && root.available && !root.saving;
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    HorizontalLayout {
+        Action {
+            label: "Сохранить";
+            enabled: !root.saving && root.available;
+            primary: true;
+            clicked => { root.apply(root.active, root.frequency, root.time); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Text { text: root.status; color: Colors.ink; wrap: word-wrap; }
+    Rectangle { vertical-stretch: 1; }
+}

@@ -195,10 +195,10 @@ export component WindowsSettings inherits VerticalLayout {
         spacing: 10px;
         Text { text: "Временные и системные файлы"; font-size: 17px; color: Colors.ink; font-weight: 700; }
         Text {
-            text: "Категории и размер рассчитает Windows. Перед очисткой проверьте «Загрузки» и возможность отката к предыдущей установке.";
+            text: "Windows рассчитает размер файлов обновлений и покажет доступные категории. Перед очисткой проверьте «Загрузки» и возможность отката к предыдущей установке.";
             color: Colors.mute; wrap: word-wrap;
         }
-        Action { label: "Открыть хранилище Windows"; enabled: !root.busy; clicked => { root.system-request(2); } }
+        Action { label: "Файлы Центра обновления и хранилище Windows"; enabled: !root.busy; clicked => { root.system-request(2); } }
         Action { label: "Выбрать категории в «Очистке диска»…"; enabled: !root.busy; clicked => { root.system-request(3); } }
     }
     if root.confirm-title != "" : ConfirmAction {

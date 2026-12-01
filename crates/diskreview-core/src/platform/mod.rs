@@ -27,6 +27,7 @@ pub enum SourceKind {
     NvidiaShader,
     #[cfg(target_os = "windows")]
     CrashReport,
+    Custom,
     Review,
 }
 
@@ -38,6 +39,7 @@ impl SourceKind {
 
 pub struct Source {
     pub root: PathBuf,
+    pub mask: Option<String>,
     pub label: &'static str,
     pub kind: SourceKind,
 }
@@ -80,6 +82,7 @@ pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
             for profile in profiles {
                 for subdir in ["Cache/Cache_Data", "Code Cache/js", "Code Cache/wasm"] {
                     sources.push(Source {
+                        mask: None,
                         root: profile.join(subdir),
                         label,
                         kind: SourceKind::Chromium,
@@ -100,6 +103,7 @@ pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
                 profiles.truncate(1);
             }
             sources.extend(profiles.into_iter().map(|path| Source {
+                mask: None,
                 root: path.join("cache2/entries"),
                 label: "Firefox",
                 kind: SourceKind::Firefox,
@@ -113,6 +117,7 @@ pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
         || (cfg!(target_os = "windows") && contains(base.home_dir(), &temp))
     {
         sources.push(Source {
+            mask: None,
             root: temp,
             label: "Временные файлы",
             kind: SourceKind::Temp,
@@ -129,6 +134,31 @@ pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
         );
     }
     (sources, notes)
+}
+
+pub fn include_custom(
+    sources: &mut Vec<Source>,
+    rules: &[crate::custom_rules::CustomRule],
+    notes: &mut Vec<String>,
+) {
+    for rule in rules {
+        let folder = rule.folder();
+        let result = crate::custom_rules::CustomRule::new(folder.to_owned(), rule.masks());
+        if result.is_err()
+            || sources
+                .iter()
+                .any(|source| crate::custom_rules::overlap(&source.root, folder))
+        {
+            notes.push(format!("Пользовательское правило пропущено: {}. Проверьте, доступна ли папка и не пересекается ли она с системным источником.", folder.display()));
+            continue;
+        }
+        sources.push(Source {
+            root: folder.to_owned(),
+            mask: Some(rule.masks().to_owned()),
+            label: "Свои правила",
+            kind: SourceKind::Custom,
+        });
+    }
 }
 
 fn profiles(root: &Path, matches_name: impl Fn(&str) -> bool) -> io::Result<Vec<PathBuf>> {

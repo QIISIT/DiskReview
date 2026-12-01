@@ -62,6 +62,35 @@ fn decode_color(text: &str) -> Option<[u8; 3]> {
     Some([bytes[1], bytes[2], bytes[3]])
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Schedule {
+    pub enabled: bool,
+    pub weekly: bool,
+    pub hour: u8,
+    pub minute: u8,
+}
+
+impl Default for Schedule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            weekly: false,
+            hour: 18,
+            minute: 0,
+        }
+    }
+}
+
+impl Schedule {
+    pub fn time(self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+
+    fn valid(self) -> bool {
+        self.hour < 24 && self.minute < 60
+    }
+}
+
 pub struct State {
     db: Connection,
     lock_path: PathBuf,
@@ -73,16 +102,31 @@ impl State {
     }
 
     pub fn read_saved_exclusions() -> Result<Vec<PathBuf>> {
+        Self::open_read_only()?.map_or_else(|| Ok(Vec::new()), |state| state.exclusions())
+    }
+
+    pub fn scheduled_scan_inputs() -> Result<Option<Vec<PathBuf>>> {
+        let Some(state) = Self::open_read_only()? else {
+            return Ok(None);
+        };
+        if state.schedule()?.enabled {
+            Ok(Some(state.exclusions()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn open_read_only() -> Result<Option<Self>> {
         let path = Self::path()?;
         if !path.try_exists()? {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Self {
+        db.busy_timeout(std::time::Duration::from_millis(150))?;
+        Ok(Some(Self {
             db,
             lock_path: path.with_file_name("cleanup-lock.sqlite3"),
-        }
-        .exclusions()
+        }))
     }
 
     fn path() -> Result<PathBuf> {
@@ -289,6 +333,75 @@ impl State {
         Ok(())
     }
 
+    pub fn custom_rules(&self) -> Result<Vec<crate::custom_rules::CustomRule>> {
+        self.preference("custom_rules")?
+            .map_or_else(|| Ok(Vec::new()), |value| Ok(serde_json::from_str(&value)?))
+    }
+
+    pub fn add_custom_rule(&self, rule: crate::custom_rules::CustomRule) -> Result<()> {
+        let _lock = self.cleanup_lock()?;
+        let (sources, _) = crate::platform::sources(true);
+        if sources
+            .iter()
+            .any(|source| crate::custom_rules::overlap(&source.root, rule.folder()))
+        {
+            return Err("Папка пересекается со встроенным источником очистки.".into());
+        }
+        let mut rules = self.custom_rules()?;
+        if rules.len() >= crate::custom_rules::LIMIT {
+            return Err("Достигнут предел количества пользовательских правил.".into());
+        }
+        if rules
+            .iter()
+            .any(|other| crate::custom_rules::overlap(other.folder(), rule.folder()))
+        {
+            return Err("Для этой папки или соседнего уровня уже есть правило.".into());
+        }
+        rules.push(rule);
+        self.set_preference("custom_rules", Some(&serde_json::to_string(&rules)?))
+    }
+
+    pub fn remove_custom_rule(&self, folder: &Path) -> Result<()> {
+        let _lock = self.cleanup_lock()?;
+        let mut rules = self.custom_rules()?;
+        rules.retain(|rule| !crate::scan::same_location(rule.folder(), folder));
+        self.set_preference("custom_rules", Some(&serde_json::to_string(&rules)?))
+    }
+
+    pub fn schedule(&self) -> Result<Schedule> {
+        self.preference("schedule")?.map_or_else(
+            || Ok(Schedule::default()),
+            |value| {
+                let schedule: Schedule = serde_json::from_str(&value)?;
+                if !schedule.valid() {
+                    return Err("сохранённое расписание содержит недопустимое время".into());
+                }
+                Ok(schedule)
+            },
+        )
+    }
+
+    pub fn set_schedule(&self, schedule: Schedule) -> Result<()> {
+        if !schedule.valid() {
+            return Err("укажите время в диапазоне 00:00–23:59".into());
+        }
+        self.set_preference("schedule", Some(&serde_json::to_string(&schedule)?))
+    }
+
+    pub fn request_scheduled_review(&self) -> Result<()> {
+        self.set_preference("scheduled_review", Some("1"))
+    }
+
+    pub fn take_scheduled_review(&self) -> Result<bool> {
+        if self.preference("scheduled_review")?.is_none() {
+            return Ok(false);
+        }
+        let count = self
+            .db
+            .execute("DELETE FROM preferences WHERE key='scheduled_review'", [])?;
+        Ok(count > 0)
+    }
+
     pub fn auto_update(&self) -> Result<bool> {
         Ok(self.preference("auto_update")?.as_deref() == Some("true"))
     }
@@ -408,6 +521,34 @@ mod tests {
         drop(lock);
         second.add_exclusion(&path).unwrap();
         assert_eq!(state.exclusions().unwrap(), [path]);
+    }
+
+    #[test]
+    fn schedule_starts_disabled_and_review_request_is_consumed_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("review.sqlite3");
+        let profile = State::open_at(&path).unwrap();
+        assert_eq!(profile.schedule().unwrap(), Schedule::default());
+        let schedule = Schedule {
+            enabled: true,
+            weekly: true,
+            hour: 23,
+            minute: 59,
+        };
+        profile.set_schedule(schedule).unwrap();
+        assert!(
+            profile
+                .set_schedule(Schedule {
+                    hour: 24,
+                    ..schedule
+                })
+                .is_err()
+        );
+        profile.request_scheduled_review().unwrap();
+        let reopened = State::open_at(&path).unwrap();
+        assert_eq!(reopened.schedule().unwrap(), schedule);
+        assert!(reopened.take_scheduled_review().unwrap());
+        assert!(!profile.take_scheduled_review().unwrap());
     }
 
     #[test]
