@@ -2141,7 +2141,7 @@ fn display_name(row: &Row) -> String {
     }
 }
 
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} Б");
     }
