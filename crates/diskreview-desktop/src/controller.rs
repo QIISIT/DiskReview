@@ -341,7 +341,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             if ctrl.job.is_none() && window.get_native_windows() && window.get_section() == 9 {
                 ctrl.launch(
                     &window,
-                    "Проверяем пути запуска…",
+                    "Проверяем записи запуска и удаления…",
                     |_, _| Event::RegistryScanned(registry_cleanup::scan()),
                 );
                 window.set_cancelable(false);
