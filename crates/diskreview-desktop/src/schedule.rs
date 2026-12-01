@@ -161,15 +161,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .fold(0u64, |total, candidate| {
             total.saturating_add(candidate.size())
         });
-    if bytes > 0 || report.limited {
-        let message = format!(
-            "Доступно для проверки: {:.2} ГБ · {:.0} МБ. Откройте результаты, чтобы выбрать файлы.",
-            bytes as f64 / 1_000_000_000.0,
-            bytes as f64 / 1_000_000.0
-        );
+    if let Some(message) = notification_text(bytes, report.limited) {
         platform::notify(&std::env::current_exe()?, &message)?;
     }
+
     Ok(())
+}
+
+fn notification_text(bytes: u64, limited: bool) -> Option<String> {
+    if bytes == 0 {
+        return limited.then(|| {
+            "Достигнут предел проверки. Откройте DiskReview для просмотра результатов.".into()
+        });
+    }
+    let amount = crate::controller::size_text(bytes);
+    let estimate = if limited { "не менее " } else { "" };
+    Some(format!(
+        "Доступно для проверки: {estimate}{amount}. Откройте результаты, чтобы выбрать файлы."
+    ))
 }
 
 fn review(exe: &Path) -> std::io::Result<()> {
@@ -182,6 +191,15 @@ fn review(exe: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notifications_keep_small_sizes_and_distinguish_incomplete_results() {
+        let small = notification_text(53, false).unwrap();
+        assert!(small.contains(&crate::controller::size_text(53)));
+        assert!(notification_text(0, false).is_none());
+        assert!(notification_text(0, true).unwrap().contains("предел"));
+        assert!(notification_text(1024, true).unwrap().contains("не менее"));
+    }
+
     #[test]
     fn accepts_local_time_and_rejects_invalid_schedule_input() {
         assert_eq!(parse(true, true, "00:03").unwrap().time(), "00:03");
