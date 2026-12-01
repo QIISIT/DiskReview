@@ -66,9 +66,9 @@ export component StartupManager inherits VerticalLayout {
     if root.selected >= 0 && root.pending < 0 : HorizontalLayout {
         spacing: 8px;
         if root.show-backups : Action {
-            label: "Отменить изменение…";
+            label: "Отменить изменение";
             enabled: !root.busy;
-            clicked => { root.pending = 3; }
+            clicked => { root.change(root.selected, 3); root.selected = -1; }
         }
         if !root.show-backups && root.item.can-toggle : Action {
             label: root.item.enabled ? "Выключить…" : "Включить…";
@@ -85,8 +85,7 @@ export component StartupManager inherits VerticalLayout {
     }
     if root.pending >= 0 : ConfirmAction {
         heading: root.item.name;
-        detail: root.pending == 3 ? "Вернуть сохранённое состояние автозапуска?" :
-            root.pending == 2 ? "Сохранить копию и включить задержку запуска на две минуты?" :
+        detail: root.pending == 2 ? "Сохранить копию и включить задержку запуска на две минуты?" :
             root.pending == 0 ? "Сохранить копию и выключить автозапуск для этой записи?" :
             "Сохранить копию и включить автозапуск для этой записи?";
         confirm-label: "Подтвердить";

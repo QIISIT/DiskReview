@@ -74,6 +74,7 @@ enum Previous {
     },
     Shortcut {
         name: String,
+        folder: PathBuf,
         stamp: Stamp,
     },
     Task {
@@ -229,7 +230,7 @@ fn read_folder(folder: &Path, editable: bool, entries: &mut Vec<Entry>) -> io::R
         let Some(name) = file
             .file_name()
             .to_str()
-            .filter(|name| shortcut(name))
+            .filter(|name| ordinary_startup_name(name))
             .map(str::to_owned)
         else {
             continue;
@@ -237,6 +238,7 @@ fn read_folder(folder: &Path, editable: bool, entries: &mut Vec<Entry>) -> io::R
         let Ok(stamp) = stamp(&file.path()) else {
             continue;
         };
+        let can_edit = editable && shortcut(&name);
         entries.push(Entry {
             location: if editable {
                 "Папка автозапуска пользователя"
@@ -246,9 +248,9 @@ fn read_folder(folder: &Path, editable: bool, entries: &mut Vec<Entry>) -> io::R
             .into(),
             target: file.path().display().to_string(),
             enabled: true,
-            editable,
+            editable: can_edit,
             delay: None,
-            source: if editable {
+            source: if can_edit {
                 Source::Shortcut {
                     name: name.clone(),
                     stamp,
@@ -262,13 +264,18 @@ fn read_folder(folder: &Path, editable: bool, entries: &mut Vec<Entry>) -> io::R
     Ok(())
 }
 
-fn shortcut(name: &str) -> bool {
+fn ordinary_startup_name(name: &str) -> bool {
     let path = Path::new(name);
     let mut parts = path.components();
     matches!(parts.next(), Some(Component::Normal(unit)) if unit == OsStr::new(name))
         && parts.next().is_none()
         && !name.contains(':')
-        && path
+        && !name.eq_ignore_ascii_case("desktop.ini")
+}
+
+fn shortcut(name: &str) -> bool {
+    ordinary_startup_name(name)
+        && Path::new(name)
             .extension()
             .and_then(OsStr::to_str)
             .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("url"))
@@ -300,11 +307,19 @@ fn directory() -> io::Result<PathBuf> {
 }
 
 fn save(directory: &Path, name: &str, previous: Previous) -> io::Result<PathBuf> {
-    fs::create_dir_all(directory)?;
-    platform::checked_directory(directory)?;
+    let profile = directory.parent().ok_or_else(blocked)?;
+    platform::checked_directory(profile.parent().ok_or_else(blocked)?)?;
+    for path in [profile, directory] {
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        platform::checked_directory(path)?;
+    }
     let mut file = tempfile::Builder::new()
         .prefix("startup-")
-        .suffix(".json")
+        .suffix(".tmp")
         .tempfile_in(directory)?;
     serde_json::to_writer(
         file.as_file_mut(),
@@ -316,9 +331,10 @@ fn save(directory: &Path, name: &str, previous: Previous) -> io::Result<PathBuf>
     )?;
     file.as_file_mut().flush()?;
     file.as_file().sync_all()?;
-    file.keep()
-        .map(|(_, path)| path)
-        .map_err(|error| error.error)
+    let saved = file.path().with_extension("json");
+    file.persist_noclobber(&saved)
+        .map_err(|error| error.error)?;
+    Ok(saved)
 }
 
 fn load(path: &Path) -> io::Result<Backup> {
@@ -424,7 +440,9 @@ fn apply_at(directory: &Path, entry: &Entry, change: Change) -> io::Result<()> {
             Change::Disable,
         ) => {
             let source = user_shortcut(name)?;
-            if stamp(&source)? != *expected {
+            if !crate::scan::same_location(&source, Path::new(&entry.target))
+                || stamp(&source)? != *expected
+            {
                 return Err(changed());
             }
             let backup = save(
@@ -432,6 +450,7 @@ fn apply_at(directory: &Path, entry: &Entry, change: Change) -> io::Result<()> {
                 &entry.name,
                 Previous::Shortcut {
                     name: name.clone(),
+                    folder: source.parent().ok_or_else(blocked)?.to_owned(),
                     stamp: expected.clone(),
                 },
             )?;
@@ -507,13 +526,19 @@ fn restore_at(directory: &Path, path: &Path) -> io::Result<()> {
         }
         Previous::Shortcut {
             name,
+            folder,
             stamp: expected,
         } => {
             let parked = path.with_extension("entry");
-            if stamp(&parked)? != expected {
+            let target = user_shortcut(&name)?;
+            if stamp(&parked)? != expected
+                || !target
+                    .parent()
+                    .is_some_and(|parent| crate::scan::same_location(parent, &folder))
+            {
                 return Err(changed());
             }
-            move_file(&parked, &user_shortcut(&name)?)?;
+            move_file(&parked, &target)?;
         }
         Previous::Task {
             previous,
@@ -599,6 +624,27 @@ mod tests {
         ] {
             assert!(!shortcut(invalid));
         }
+    }
+
+    #[test]
+    fn lists_regular_startup_items_and_limits_changes_to_shortcuts() {
+        let fixture = tempfile::tempdir().unwrap();
+        for name in ["fixture.lnk", "fixture.cmd", "desktop.ini"] {
+            fs::write(fixture.path().join(name), b"synthetic").unwrap();
+        }
+        let mut entries = Vec::new();
+        read_folder(fixture.path(), true, &mut entries).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.name == "fixture.lnk" && entry.editable)
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.name == "fixture.cmd" && !entry.editable)
+        );
     }
 
     #[test]
