@@ -31,31 +31,6 @@ fn user_temp(home: &Path, cache: &Path, configured: &Path) -> PathBuf {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn shared_temp_is_rejected_and_private_profile_temp_is_allowed() {
-        let profile = tempfile::tempdir().unwrap();
-        let cache = profile.path().join(".cache");
-        let temp = profile.path().join("tmp");
-        fs::create_dir(&temp).unwrap();
-        fs::set_permissions(&temp, fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(user_temp(profile.path(), &cache, &temp), temp);
-        assert_eq!(
-            user_temp(profile.path(), &cache, Path::new("/tmp")),
-            cache.join("DiskReview/tmp")
-        );
-        fs::set_permissions(&temp, fs::Permissions::from_mode(0o777)).unwrap();
-        assert_eq!(
-            user_temp(profile.path(), &cache, &temp),
-            cache.join("DiskReview/tmp")
-        );
-    }
-}
-
 pub fn extra_chromium(base: &BaseDirs) -> Vec<(PathBuf, &'static str)> {
     vec![
         (
@@ -208,7 +183,27 @@ fn process_is_dead(stat: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::process_is_dead;
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn shared_temp_is_rejected_and_private_profile_temp_is_allowed() {
+        let profile = tempfile::tempdir().unwrap();
+        let cache = profile.path().join(".cache");
+        let temp = profile.path().join("tmp");
+        fs::create_dir(&temp).unwrap();
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(user_temp(profile.path(), &cache, &temp), temp);
+        assert_eq!(
+            user_temp(profile.path(), &cache, Path::new("/tmp")),
+            cache.join("DiskReview/tmp")
+        );
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            user_temp(profile.path(), &cache, &temp),
+            cache.join("DiskReview/tmp")
+        );
+    }
 
     #[test]
     fn ignores_zombies_and_dead_processes_without_misreading_comm() {
