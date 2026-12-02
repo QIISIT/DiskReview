@@ -1,0 +1,32 @@
+import { ListView } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+import { ConfirmAction } from "system-views.slint";
+export component ServicingView inherits VerticalLayout {
+    in property <[string]> rows;
+    in property <[string]> warnings;
+    in property <bool> busy;
+    property <int> selected: -1;
+    callback back(); callback scan(); callback apply(int);
+    spacing: 10px;
+    HorizontalLayout {
+        Action { label: "К очистке"; enabled: !root.busy; clicked => {root.back();} }
+        Rectangle {horizontal-stretch: 1;}
+        Action { label: "Оценить размер"; enabled: !root.busy; clicked => {root.selected=-1;root.scan();} }
+    }
+    Text {color: Colors.mute; wrap: word-wrap; text: "Размеры относятся к найденным файлам. Windows определяет, какие из них можно освободить."; }
+    if root.rows.length == 0 : Text {color: Colors.ink; text: root.busy ? "Проверяем системные каталоги…" : "Нажмите «Оценить размер» для проверки."; }
+    ListView {
+        vertical-stretch: 1;
+        for item[i] in root.rows : HorizontalLayout {
+            height: 40px;
+            Text { text: item; color: Colors.ink; vertical-alignment: center; }
+            Action { label: i==0 ? "Проверить действие DISM" : "Проверить в Windows"; enabled: !root.busy && root.warnings[i] != ""; clicked => {root.selected=i;} }
+        }
+    }
+    if root.selected >= 0 : ConfirmAction {
+        heading: root.rows[root.selected]; detail: root.warnings[root.selected];
+        confirm-label: root.selected == 0 ? "Запустить DISM" : "Открыть средство Windows";
+        enabled: !root.busy;
+        confirmed => { let id=root.selected;root.selected=-1;root.apply(id); } cancelled => {root.selected=-1;}
+    }
+}
