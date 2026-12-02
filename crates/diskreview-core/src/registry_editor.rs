@@ -119,7 +119,7 @@ fn matches_data(value: &Value, matches: &impl Fn(&str) -> bool) -> bool {
     }
 }
 
-fn editable_path(path: &RegistryPath) -> bool {
+pub(crate) fn editable_path(path: &RegistryPath) -> bool {
     let allowed = path.hive == "HKCU"
         && path
             .subkey
@@ -265,7 +265,7 @@ pub fn backups() -> Result<Vec<Backup>, String> {
     run().map_err(|error| error.to_string())
 }
 
-fn transaction_key(tx: &Transaction, path: &RegistryPath) -> io::Result<RegKey> {
+pub(crate) fn transaction_key(tx: &Transaction, path: &RegistryPath) -> io::Result<RegKey> {
     if !editable_path(path) {
         return Err(io::Error::other("Раздел доступен для просмотра."));
     }

@@ -1,0 +1,104 @@
+import { CheckBox, ComboBox, LineEdit, ListView } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+import { ConfirmAction } from "system-views.slint";
+
+export struct InstallRow {
+    id: int,
+    label: string,
+    can-clean: bool,
+}
+
+export component InstallMonitor inherits VerticalLayout {
+    in property <[InstallRow]> changes;
+    in property <[string]> backups;
+    in property <bool> busy;
+    in property <bool> watching;
+    in property <string> status;
+    in-out property <int> selected: -1;
+    property <int> confirmation: -1;
+    property <InstallRow> row: root.selected >= 0 && root.selected < root.changes.length
+        ? root.changes[root.selected] : { id: -1 };
+    callback back();
+    callback start(string, string, bool);
+    callback finish();
+    callback discard();
+    callback clean(int);
+    callback restore(int);
+
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 6px;
+        Action { label: "К приложениям"; enabled: !root.busy; clicked => { root.back(); } }
+        Rectangle { horizontal-stretch: 1; }
+        if !root.watching : Action {
+            label: "Наблюдать установку";
+            enabled: !root.busy && (folder.text != "" || registry.text != "");
+            clicked => { root.start(folder.text, registry.text, dedicated.checked); }
+        }
+        if root.watching : Action {
+            label: "Завершить и сравнить";
+            enabled: !root.busy; clicked => { root.finish(); }
+        }
+        if root.watching : Action {
+            label: "Отменить наблюдение";
+            enabled: !root.busy; clicked => { root.discard(); }
+        }
+    }
+    if !root.watching : Text {
+        text: "Укажите папку профиля и/или ветку реестра. Запустите установщик после завершения исходной проверки.";
+        wrap: word-wrap; color: Colors.mute;
+    }
+    folder := LineEdit {
+        enabled: !root.busy && !root.watching; visible: !root.watching;
+        placeholder-text: "Отдельная папка установки, абсолютный путь";
+    }
+    registry := LineEdit {
+        enabled: !root.busy && !root.watching; visible: !root.watching;
+        placeholder-text: "Отдельная ветка реестра, например HKCU\\Software\\Example";
+    }
+    dedicated := CheckBox {
+        enabled: !root.busy && !root.watching; visible: !root.watching;
+        text: "Выбранные места выделены только для этой установки";
+    }
+    Text { text: root.status; wrap: word-wrap; color: Colors.mute; }
+    ListView {
+        vertical-stretch: 1;
+        for item in root.changes : Action {
+            label: item.label; height: 37px; start-aligned: true; active: root.selected == item.id;
+            enabled: !root.busy && !root.watching;
+            clicked => { root.selected = item.id; root.confirmation = -1; }
+        }
+    }
+    if root.row.id >= 0 : Text { text: root.row.label; color: Colors.ink; wrap: char-wrap; }
+    HorizontalLayout {
+        spacing: 6px;
+        copies := ComboBox { model: root.backups; enabled: !root.busy && root.confirmation < 0;
+            visible: root.backups.length > 0;
+        }
+        if root.backups.length > 0 : Action {
+            label: "Восстановить из копии…";
+            enabled: !root.busy && !root.watching && copies.current-index >= 0 && root.confirmation < 0;
+            clicked => { root.confirmation = 1; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Action {
+            label: "Очистить выбранный объект…";
+            enabled: !root.busy && !root.watching && root.row.can-clean && root.confirmation < 0;
+            clicked => { root.confirmation = 0; }
+        }
+    }
+    if root.confirmation >= 0 : ConfirmAction {
+        heading: root.confirmation == 0 ? "Очистить выбранный новый объект?" : "Восстановить параметр из копии?";
+        detail: root.confirmation == 0 ?
+            "Файл пройдёт повторную проверку и будет отправлен в корзину. Параметр реестра будет скопирован перед очисткой." :
+            "DiskReview восстановит параметр, только если это имя всё ещё свободно.";
+        confirm-label: "Подтвердить";
+        enabled: !root.busy;
+        confirmed => {
+            if (root.confirmation == 0) { root.clean(root.selected); }
+            else { root.restore(copies.current-index); }
+            root.confirmation = -1;
+        }
+        cancelled => { root.confirmation = -1; }
+    }
+}

@@ -89,7 +89,34 @@ pub struct Candidate {
     pub(crate) browser: Option<&'static str>,
 }
 
+#[cfg(windows)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct FileStamp {
+    identity: (u64, u64, u64),
+    directories: Vec<(u64, u64)>,
+    size: u64,
+    modified: SystemTime,
+}
+
 impl Candidate {
+    #[cfg(windows)]
+    pub(crate) fn stamp(&self) -> FileStamp {
+        FileStamp {
+            identity: (
+                self.identity.volume,
+                self.identity.entry,
+                self.identity.links,
+            ),
+            directories: self
+                .directories
+                .iter()
+                .map(|id| (id.volume, id.entry))
+                .collect(),
+            size: self.size,
+            modified: self.modified,
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
