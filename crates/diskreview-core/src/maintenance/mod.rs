@@ -6,7 +6,7 @@ mod linux;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 #[cfg(windows)]
-pub use windows::system_dir;
+pub use windows::{system_dir, update_leftovers};
 
 mod services;
 pub use services::{Scenario, Service};

@@ -90,7 +90,7 @@ fn launch(id: &str, payload: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     match crate::maintenance::windows::run_elevated(&exe, OsStr::new(&args))? {
         0 => Ok(()),
-        code => Err(crate::localized_format!(
+        code => Err(localized_format!(
             "Сеанс HKLM не применён (код {code}). Проверьте список повторно.",
             code = code
         )),

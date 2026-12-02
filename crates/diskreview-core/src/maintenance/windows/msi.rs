@@ -22,14 +22,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub fn valid_product(code: &str, name: &str) -> bool {
     let lower = name.to_lowercase();
     !name.trim().is_empty()
-        && ![
-            "defender",
-            "защитник",
-            "antimalware",
-            "endpoint protection",
-        ]
-        .iter()
-        .any(|part| lower.contains(part))
+        && !["defender", "защитник", "antimalware", "endpoint protection"]
+            .iter()
+            .any(|part| lower.contains(part))
         && code
             .strip_prefix('{')
             .and_then(|code| code.strip_suffix('}'))
