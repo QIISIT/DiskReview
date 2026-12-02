@@ -229,6 +229,9 @@ impl State {
              CREATE TABLE IF NOT EXISTS permanent_intents (
                  id INTEGER PRIMARY KEY REFERENCES cleanup_log(id), bytes INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS permanent_recovery (
+                 id INTEGER PRIMARY KEY REFERENCES permanent_intents(id), identity TEXT NOT NULL
+             );
              CREATE UNIQUE INDEX IF NOT EXISTS cleanup_pending
                ON cleanup_log(path) WHERE status IN ('pending', 'verify');",
         )?;
@@ -286,11 +289,18 @@ impl State {
             .into());
         }
         let id = tx.last_insert_rowid();
-        if mode == crate::operations::RemovalMode::Permanent {
+        if mode.is_permanent() {
             tx.execute(
                 "INSERT INTO permanent_intents(id, bytes) VALUES (?1, ?2)",
                 rusqlite::params![id, i64::try_from(candidate.size())?],
             )?;
+            #[cfg(target_os = "linux")]
+            if let Some(identity) = candidate.recovery_identity() {
+                tx.execute(
+                    "INSERT INTO permanent_recovery(id, identity) VALUES (?1, ?2)",
+                    rusqlite::params![id, serde_json::to_string(&identity)?],
+                )?;
+            }
         }
         tx.commit()?;
         Ok((id, exclusions))
@@ -344,6 +354,26 @@ impl State {
         let mut closed = 0usize;
         for entry in open {
             if entry.permanent_bytes.is_some() {
+                #[cfg(target_os = "linux")]
+                match self.recover_permanent(&entry) {
+                    Ok(Some(restored)) => {
+                        let message =
+                            localized_format!("Файл восстановлен: {}", restored.display());
+                        if self.close_journal(entry.id, "restored", &message)? {
+                            closed += 1;
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        let message = localized_format!(
+                            "Не удалось восстановить прерванное удаление: {error}",
+                            error = error
+                        );
+                        self.close_journal(entry.id, "verify", &message)?;
+                        continue;
+                    }
+                    Ok(None) => {}
+                }
                 if entry.status == "pending" {
                     self.close_journal(entry.id, "verify", crate::i18n::text(PERMANENT_UNCERTAIN))?;
                 }
@@ -365,6 +395,33 @@ impl State {
             closed,
             still_open: self.open_journal_count()?,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recover_permanent(&self, entry: &JournalEntry) -> Result<Option<PathBuf>> {
+        use rusqlite::OptionalExtension;
+        let identity: Option<String> = self
+            .db
+            .query_row(
+                "SELECT identity FROM permanent_recovery JOIN cleanup_log USING(id)
+             WHERE id=?1 AND status IN ('pending','verify')",
+                [entry.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let (Some(identity), Some(base)) = (identity, BaseDirs::new()) else {
+            return Ok(None);
+        };
+        let identity: crate::permanent::RecoveryIdentity = serde_json::from_str(&identity)?;
+        if entry.permanent_bytes != i64::try_from(identity.bytes).ok() {
+            return Ok(None);
+        }
+        Ok(crate::permanent::recover(
+            Path::new(&entry.path),
+            &identity,
+            base.home_dir(),
+            entry.id,
+        )?)
     }
 
     pub fn resolve_journal(&mut self, id: i64, decision: JournalDecision) -> Result<String> {

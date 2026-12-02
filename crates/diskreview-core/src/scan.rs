@@ -117,6 +117,28 @@ impl Candidate {
         }
     }
 
+    pub fn needs_path_confirmation(&self) -> bool {
+        let verified_format = self.rule.rsplit_once('@').is_some_and(|(id, version)| {
+            rules::current()
+                .iter()
+                .any(|rule| rule.id == id && version.parse::<u32>().ok() == Some(rule.version))
+        });
+        !(verified_format || self.rule == "windows-nvidia-shader@1")
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn recovery_identity(&self) -> Option<crate::permanent::RecoveryIdentity> {
+        self.directories
+            .last()
+            .map(|parent| crate::permanent::RecoveryIdentity {
+                device: self.identity.volume,
+                inode: self.identity.entry,
+                parent_device: parent.volume,
+                parent_inode: parent.entry,
+                bytes: self.size,
+            })
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -751,7 +773,8 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
     (&mut file)
         .take(SIMPLE_RECORD_LEN)
         .read_to_end(&mut header)?;
-    let personal = rules::personal_extension(&extension.to_ascii_lowercase())
+    let personal = platform::sensitive_path(path, false)
+        || rules::personal_extension(&extension.to_ascii_lowercase())
         || rules::personal_signature(&header)
         || is_excluded(path, &platform::personal_directories());
     let after = file.metadata()?;

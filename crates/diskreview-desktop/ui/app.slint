@@ -371,10 +371,15 @@ export component AppWindow inherits Window {
     callback operation_retry();
     in property <bool> permanent-deletion;
     in property <string> disposition-totals;
+    in property <[string]> disposition-paths;
     callback set_removal_mode(bool);
     callback confirm_disposition(bool);
     callback show_disposition();
     show_disposition => { disposition_popup.show(); }
+    callback show_path_disposition();
+    show_path_disposition => { path_disposition_popup.show(); }
+    callback dismiss_disposition();
+    dismiss_disposition => { disposition_popup.close(); path_disposition_popup.close(); personal_popup.close(); }
     callback show_operation_result();
     show_operation_result => { operation_popup.show(); }
     callback inventory-filtered();
@@ -1172,6 +1177,30 @@ export component AppWindow inherits Window {
                 HorizontalLayout { spacing: 8px;
                     Action { label: Locale.text("Отмена"); clicked => { disposition_popup.close(); root.confirm_disposition(false); } }
                     Action { label: Locale.text("Удалить безвозвратно"); clicked => { disposition_popup.close(); root.confirm_disposition(true); } }
+                }
+            }
+        }
+    }
+    path_disposition_popup := PopupWindow {
+        width: min(620px, root.width - 44px); height: min(390px, root.height - 44px);
+        x: (root.width - self.width)/2; y: (root.height - self.height)/2;
+        close-policy: no-auto-close;
+        Rectangle {
+            background: Colors.panel;
+            border-width: 1px; border-color: Colors.line;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Text { text: Locale.text("Подтвердите полные пути файлов без распознанного правила"); color: Colors.ink; font-weight: 700; wrap: word-wrap; }
+                ListView {
+                    vertical-stretch: 1;
+                    for path in root.disposition-paths : Text {
+                        text: path; color: Colors.ink; wrap: char-wrap;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Action { label: Locale.text("Отмена"); clicked => { path_disposition_popup.close(); root.confirm_disposition(false); } }
+                    Action { label: Locale.text("Подтвердить пути и удалить"); clicked => { path_disposition_popup.close(); root.confirm_disposition(true); } }
                 }
             }
         }
