@@ -33,6 +33,12 @@ class LocalizationTests(unittest.TestCase):
             with self.subTest(path=path.name):
                 self.assertEqual([], list(untranslated(path.read_text(encoding="utf-8"))))
 
+    def test_direct_desktop_widget_text_uses_the_catalog(self):
+        for path in (RUST / "diskreview-desktop/src").rglob("*.rs"):
+            with self.subTest(path=path.relative_to(RUST)):
+                source = path.read_text(encoding="utf-8")
+                self.assertEqual([], list(untranslated(source, every_literal=False)))
+
     def test_audited_rust_presentation_paths_translate_before_rendering(self):
         presentation = [
             ("diskreview-core/src/scan.rs", "impl Status {", "#[derive(Debug, Serialize)]"),
@@ -51,5 +57,6 @@ class LocalizationTests(unittest.TestCase):
 
     def test_detector_catches_untranslated_direct_text(self):
         self.assertTrue(list(untranslated('Text { text: "Ошибка"; }')))
+        self.assertTrue(list(untranslated('window.set_status("Ошибка".into())', every_literal=False)))
         self.assertTrue(list(untranslated('Locale.text("Нет такого ключа перевода")')))
         self.assertFalse(list(untranslated('Locale.text("Ошибка")')))
