@@ -8,6 +8,8 @@ import { StartupManager, StartupRow } from "startup.slint";
 export { StartupRow }
 import { LeftoverRow, LeftoverReview } from "leftovers.slint";
 export { LeftoverRow }
+import { EditorRow, RegistryEditor } from "registry-editor.slint";
+export { EditorRow }
 import { RegistrySnapshots } from "registry-snapshot.slint";
 import { PrivacyView } from "privacy.slint";
 import { ScanSchedule } from "schedule.slint";
@@ -229,6 +231,13 @@ export component AppWindow inherits Window {
     callback snapshot_compare(int, int);
     callback snapshot_clear_diff();
     callback snapshot_export(int, string);
+    in property <[EditorRow]> editor-entries;
+    in property <[string]> editor-backups;
+    in property <string> editor-status;
+    in-out property <int> editor-selected: -1;
+    callback editor_search(string, string);
+    callback editor_write(int, string);
+    callback editor_undo(int);
     in property <[RegistryRow]> registry-rows;
     in property <string> registry-message: "Проверку можно запустить здесь или из глубокой очистки.";
     in property <[string]> registry-backups;
@@ -371,7 +380,7 @@ export component AppWindow inherits Window {
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
                             root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : root.section == 11 ? "Следы активности" :
-                            root.section == 12 ? "Снимки реестра" : "Журнал";
+                            root.section == 12 ? "Снимки реестра" : root.section == 13 ? "Редактор реестра" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
@@ -382,6 +391,10 @@ export component AppWindow inherits Window {
                     if root.section == 9 && root.native-windows : Action {
                         label: "Снимки"; enabled: !root.busy;
                         clicked => { root.section_requested(12); }
+                    }
+                    if root.section == 9 && root.native-windows : Action {
+                        label: "Редактор и поиск"; enabled: !root.busy;
+                        clicked => { root.section_requested(13); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab >= 5 : Action {
                         label: "К настройкам";
@@ -900,6 +913,15 @@ export component AppWindow inherits Window {
                     restore(index) => { root.privacy_restore(index); }
                 }
 
+                if root.section == 13 && root.native-windows : RegistryEditor {
+                    vertical-stretch: 1;
+                    entries: root.editor-entries; backups: root.editor-backups;
+                    status: root.editor-status; busy: root.busy; selected <=> root.editor-selected;
+                    back => { root.section_requested(9); }
+                    search(branch, query) => { root.editor_search(branch, query); }
+                    write-value(id, data) => { root.editor_write(id, data); }
+                    undo(id) => { root.editor_undo(id); }
+                }
                 if root.section == 12 && root.native-windows : RegistrySnapshots {
                     vertical-stretch: 1;
                     snapshots: root.snapshot-list; lines: root.snapshot-lines;
