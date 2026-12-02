@@ -52,6 +52,9 @@ $slot = Find-DiskReviewDeliveryProfile $categories @(3456, 7891)
 if ($slot -ne 7891) { throw 'Another tool already owns the first profile' }
 $delivery.Values['StateFlags7891'] = 2
 Assert-DiskReviewDeliveryOnly $categories $name 'StateFlags7891'
+$refused = $false
+try { Assert-DiskReviewDeliveryOnly @($downloads) $name 'StateFlags7891' } catch { $refused = $true }
+if (!$refused) { throw 'The temporary profile must contain the Delivery Optimization category' }
 $downloads.Values['StateFlags7891'] = 2
 $refused = $false
 try { Assert-DiskReviewDeliveryOnly $categories $name 'StateFlags7891' } catch { $refused = $true }

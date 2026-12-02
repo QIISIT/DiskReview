@@ -9,14 +9,17 @@ function Find-DiskReviewDeliveryProfile($categories, [int[]]$candidates) {
 }
 
 function Assert-DiskReviewDeliveryOnly($categories, $name, $flag) {
+    $selected = 0
     foreach ($category in $categories) {
         $value = $category.GetValue($flag)
         if ($category.PSChildName -ceq $name) {
             if ($value -ne 2) { throw 'Delivery Optimization is not selected.' }
+            $selected++
         } elseif ($null -ne $value) {
             throw 'Another Disk Cleanup category is present in the temporary profile.'
         }
     }
+    if ($selected -ne 1) { throw 'The profile must contain one Delivery Optimization category.' }
 }
 
 function Invoke-DiskReviewDeliveryCleanup {
