@@ -1,0 +1,51 @@
+export global Navigation {
+    public pure function group(page: int) -> int {
+        page == 2 || page == 5 || page == 15 || page == 18 || page == 21 ? 1 :
+            page == 12 || page == 13 ? 9 :
+            page == 17 ? 16 :
+            page == 10 || page == 14 || page == 19 || page == 20 ? 6 :
+            page == 7 ? 4 : page;
+    }
+    public pure function label(page: int) -> string {
+        group(page) == 0 ? "Обзор" :
+            group(page) == 1 ? "Очистка" :
+            group(page) == 9 ? "Реестр" :
+            group(page) == 16 ? "Автозапуск и службы" :
+            group(page) == 6 ? "Программы" :
+            group(page) == 8 ? "Карта диска" :
+            group(page) == 11 ? "Следы активности" :
+            group(page) == 4 ? "История и восстановление" : "Настройки";
+    }
+    public pure function description(page: int) -> string {
+        group(page) == 0 ? "Занятое место на диске профиля, последняя проверка и готовый план." :
+            group(page) == 1 ? "Проверьте категории и файлы перед применением плана." :
+            group(page) == 9 ? "Проверьте записи, сравните снимки или найдите значение." :
+            group(page) == 16 ? "Просмотрите службы и программы, запускаемые при входе." :
+            group(page) == 6 ? "Просмотрите приложения, результаты удаления и наблюдения установки." :
+            group(page) == 8 ? "Выберите папку профиля, чтобы сравнить размеры и открыть её содержимое." :
+            group(page) == 11 ? "Выберите категории истории и проверьте последствия очистки." :
+            group(page) == 4 ? "Проверьте результаты операций, откройте корзину или выберите резервную копию." : "Язык, оформление, фоновые проверки и защита файлов.";
+    }
+    public pure function labels(page: int, windows: bool) -> [string] {
+        group(page) == 1 && !windows ? ["Категории и файлы", "Личные файлы", "Свои правила"] :
+            group(page) == 1 ? ["Категории и файлы", "Личные файлы", "Свои правила", "Обновления Windows", "Системная очистка Windows"] :
+            group(page) == 9 && !windows ? [] :
+            group(page) == 9 ? ["Категории реестра", "Снимки и сравнение", "Редактор и поиск"] :
+            group(page) == 16 && !windows ? ["Службы"] :
+            group(page) == 16 ? ["Службы", "Автозапуск Windows"] :
+            group(page) == 6 && !windows ? ["Установленные программы"] :
+            group(page) == 6 ? ["Установленные программы", "Наблюдение установки", "Остатки последнего удаления", "Компоненты Windows", "Параметры Windows Installer"] :
+            group(page) == 4 ? ["Журнал операций", "Резервные копии"] : [];
+    }
+    public pure function pages(page: int, windows: bool) -> [float] {
+        group(page) == 1 && !windows ? [1, 2, 18] :
+            group(page) == 1 ? [1, 2, 18, 15, 21] :
+            group(page) == 9 && !windows ? [] :
+            group(page) == 9 ? [9, 12, 13] :
+            group(page) == 16 && !windows ? [16] :
+            group(page) == 16 ? [16, 17] :
+            group(page) == 6 && !windows ? [6] :
+            group(page) == 6 ? [6, 14, 10, 20, 19] :
+            group(page) == 4 ? [4, 7] : [];
+    }
+}

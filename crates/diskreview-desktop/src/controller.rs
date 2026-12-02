@@ -183,6 +183,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         .into(),
     );
     window.set_profile_index(if cfg!(target_os = "windows") { 0 } else { 1 });
+    controller.refresh_overview(window);
     controller.refresh_exclusions(window);
     window.set_service_scenarios(model(
         std::iter::once("Все службы")
@@ -349,7 +350,14 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         if let Some(window) = weak.upgrade() {
             let mut controller = app.borrow_mut();
             controller.clear_confirmation(&window);
+            if controller.job.is_some() {
+                return;
+            }
             let previous = window.get_section();
+            if section == 3 && previous != 3 {
+                window.set_settings_tab(0);
+            }
+
             if section != previous {
                 controller.inventory_selected = None;
                 #[cfg(windows)]
@@ -372,7 +380,10 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             }
             controller.refresh_results(&window);
             match section {
-                3 if window.get_settings_tab() == 3 => controller.start_services(&window),
+                0 => controller.refresh_overview(&window),
+                16 => controller.start_services(&window),
+                #[cfg(windows)]
+                17 => window.invoke_startup_refresh(),
                 4 => controller.refresh_journal(&window),
                 6 | 7 => controller.refresh_inventory(&window),
                 9 => controller.refresh_registry(&window),
@@ -1399,9 +1410,6 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             let mut ctrl = app.borrow_mut();
             ctrl.clear_confirmation(&window);
             window.set_settings_tab(tab);
-            if tab == 3 {
-                ctrl.start_services(&window);
-            }
         }
     });
 
@@ -1835,6 +1843,22 @@ impl Controller {
         ));
     }
 
+    fn refresh_overview(&self, window: &AppWindow) {
+        if let Ok((used, total)) = diskreview_core::volume::profile_usage() {
+            window.set_volume_summary(format!("{} / {}", size_text(used), size_text(total)).into());
+        }
+        if let Some(state) = &self.state {
+            window.set_last_scan(
+                state
+                    .last_scan()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| "—".into())
+                    .into(),
+            );
+        }
+    }
+
     fn start_services(&mut self, window: &AppWindow) {
         if self.job.is_some() || !window.get_native_profile() {
             return;
@@ -2109,6 +2133,9 @@ impl Controller {
                         .into(),
                     );
                     window.set_scanned(scanned.to_string().into());
+                    if let Some(state) = &self.state {
+                        let _ = state.record_scan();
+                    }
                     window.set_has_report(true);
                     window.set_query("".into());
                     window.set_filter(if count > 0 { 1 } else { 0 });
@@ -2575,7 +2602,7 @@ impl Controller {
                     }
                     self.refresh_inventory(window);
                     self.refresh_journal(window);
-                    if window.get_section() == 3 && window.get_settings_tab() == 3 {
+                    if window.get_section() == 16 {
                         self.start_services(window);
                     }
                     return;

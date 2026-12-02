@@ -355,6 +355,15 @@ impl State {
         Ok(())
     }
 
+    pub fn last_scan(&self) -> Result<Option<String>> {
+        self.preference("overview.last_scan_utc")
+    }
+
+    pub fn record_scan(&self) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO preferences(key,value) VALUES ('overview.last_scan_utc',strftime('%Y-%m-%d %H:%M','now'))", [])?;
+        Ok(())
+    }
+
     pub fn tray_settings(&self) -> Result<TraySettings> {
         Ok(match self.preference("tray.behavior")?.as_deref() {
             Some("0,0") => TraySettings {

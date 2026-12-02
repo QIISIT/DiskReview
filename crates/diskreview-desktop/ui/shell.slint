@@ -1,3 +1,4 @@
+import { Navigation } from "navigation.slint";
 import { ComboBox } from "std-widgets.slint";
 
 export global Colors {
@@ -118,6 +119,7 @@ export component Action inherits Rectangle {
 export component Sidebar inherits Rectangle {
     in property <int> section;
     in property <bool> results-available;
+    in property <bool> available;
     callback section-requested(int);
     background: Colors.sidebar;
 
@@ -125,7 +127,7 @@ export component Sidebar inherits Rectangle {
         padding: 12px;
         spacing: 5px;
         HorizontalLayout {
-            height: 64px;
+            height: 48px;
             padding-left: 4px;
             spacing: 7px;
             Image {
@@ -142,51 +144,59 @@ export component Sidebar inherits Rectangle {
             }
         }
         Action {
-            label: "Главная"; glyph: @image-url("icons/home.svg");
-            active: root.section == 0; start-aligned: true;
+            label: Navigation.label(0); glyph: @image-url("icons/home.svg");
+            active: Navigation.group(root.section) == 0; start-aligned: true;
+            enabled: root.available && (root.results-available || true);
             clicked => { root.section-requested(0); }
         }
-        Text {
-            text: "Инструменты"; font-size: 12px; color: Colors.mute;
-            height: 30px; x: 9px; vertical-alignment: center;
-        }
         Action {
-            label: "Очистка файлов"; glyph: @image-url("icons/cleanup.svg");
-            enabled: root.results-available; active: root.section == 1 || root.section == 5 || root.section == 9 || root.section == 11; start-aligned: true;
+            label: Navigation.label(1); glyph: @image-url("icons/cleanup.svg");
+            active: Navigation.group(root.section) == 1; start-aligned: true;
+            enabled: root.available && (root.results-available || false);
             clicked => { root.section-requested(1); }
         }
         Action {
-            label: "Личные файлы"; glyph: @image-url("icons/personal.svg");
-            enabled: root.results-available; active: root.section == 2; start-aligned: true;
-            clicked => { root.section-requested(2); }
+            label: Navigation.label(9); glyph: @image-url("icons/backups.svg");
+            active: Navigation.group(root.section) == 9; start-aligned: true;
+            enabled: root.available && (root.results-available || false);
+            clicked => { root.section-requested(9); }
         }
         Action {
-            label: "Приложения"; glyph: @image-url("icons/applications.svg");
-            enabled: root.results-available; active: root.section == 6 || root.section == 10; start-aligned: true;
+            label: Navigation.label(16); glyph: @image-url("icons/monitor.svg");
+            active: Navigation.group(root.section) == 16; start-aligned: true;
+            enabled: root.available && (root.results-available || false);
+            clicked => { root.section-requested(16); }
+        }
+        Action {
+            label: Navigation.label(6); glyph: @image-url("icons/applications.svg");
+            active: Navigation.group(root.section) == 6; start-aligned: true;
+            enabled: root.available && (root.results-available || false);
             clicked => { root.section-requested(6); }
         }
         Action {
-            label: "Резервные копии"; glyph: @image-url("icons/backups.svg");
-            enabled: root.results-available; active: root.section == 7; start-aligned: true;
-            clicked => { root.section-requested(7); }
-        }
-        Action {
-            label: "Карта места"; glyph: @image-url("icons/space.svg");
-            enabled: root.results-available; active: root.section == 8; start-aligned: true;
+            label: Navigation.label(8); glyph: @image-url("icons/space.svg");
+            active: Navigation.group(root.section) == 8; start-aligned: true;
+            enabled: root.available && (root.results-available || false);
             clicked => { root.section-requested(8); }
         }
-        Rectangle { height: 9px; }
-        Rectangle { height: 1px; background: Colors.line; }
-        Rectangle { height: 6px; }
         Action {
-            label: "Настройки"; glyph: @image-url("icons/settings.svg");
-            active: root.section == 3; start-aligned: true;
-            clicked => { root.section-requested(3); }
+            label: Navigation.label(11); glyph: @image-url("icons/personal.svg");
+            active: Navigation.group(root.section) == 11; start-aligned: true;
+            enabled: root.available && (root.results-available || false);
+            clicked => { root.section-requested(11); }
         }
         Action {
-            label: "Журнал"; glyph: @image-url("icons/journal.svg");
-            active: root.section == 4; start-aligned: true;
+            label: Navigation.label(4); glyph: @image-url("icons/journal.svg");
+            active: Navigation.group(root.section) == 4; start-aligned: true;
+            enabled: root.available && (root.results-available || false);
             clicked => { root.section-requested(4); }
+        }
+        Rectangle { height: 1px; background: Colors.line; }
+        Action {
+            label: Navigation.label(3); glyph: @image-url("icons/settings.svg");
+            active: Navigation.group(root.section) == 3; start-aligned: true;
+            enabled: root.available && (root.results-available || true);
+            clicked => { root.section-requested(3); }
         }
         Rectangle { vertical-stretch: 1; }
         HorizontalLayout {

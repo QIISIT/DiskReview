@@ -26,3 +26,4 @@ pub mod space_map;
 #[cfg(windows)]
 pub mod startup;
 pub mod state;
+pub mod volume;
