@@ -339,6 +339,7 @@ export component AppWindow inherits Window {
     in property <bool> update-installable;
     in property <string> update-version;
     in property <string> update-status;
+    in property <[string]> update-checksums;
     in property <[string]> servicing-rows;
     in property <[string]> servicing-warnings;
     callback servicing_scan();
@@ -848,6 +849,7 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     version: root.update-version;
                     status: root.update-status;
+                    checksums: root.update-checksums;
                     auto <=> root.update-auto;
                     auto-available: root.update-auto-available;
                     checking: root.update-busy;

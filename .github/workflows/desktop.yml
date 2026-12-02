@@ -49,6 +49,12 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python -m unittest discover -s scripts -p test_sign_windows.py
+      - name: Check localized UI strings
+        run: python -m unittest discover -s scripts -p test_i18n.py
+      - name: Check Windows system change safeguards
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/windows_servicing_protection.ps1
       - name: Package Linux
         if: runner.os == 'Linux'
         run: python scripts/package.py

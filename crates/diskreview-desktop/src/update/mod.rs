@@ -61,6 +61,11 @@ impl Release {
     }
 }
 
+pub struct CheckedRelease {
+    pub newer: Option<Release>,
+    pub checksums: Vec<(String, String)>,
+}
+
 #[derive(Clone)]
 struct Download {
     url: String,
@@ -102,7 +107,7 @@ pub fn target() -> Option<Target> {
     Some(Target { exe, package })
 }
 
-pub fn check(target: Option<&Target>) -> Result<Option<Release>, String> {
+pub fn check(target: Option<&Target>) -> Result<CheckedRelease, String> {
     let out = curl(20, 512 * 1024)?
         .args(["--header", "Accept: application/vnd.github+json"])
         .arg(format!(
@@ -128,7 +133,7 @@ fn parse_release(
     payload: &[u8],
     current: &Version,
     package: Option<Package>,
-) -> Result<Option<Release>, String> {
+) -> Result<CheckedRelease, String> {
     let published: Published = serde_json::from_slice(payload)
         .map_err(|_| diskreview_core::i18n::text("GitHub вернул неверные данные о релизе."))?;
     let version = published
@@ -145,37 +150,46 @@ fn parse_release(
         .ok_or(diskreview_core::i18n::text(
             "GitHub не вернул стабильный выпуск DiskReview.",
         ))?;
-    if version <= *current {
-        return Ok(None);
-    }
-    let asset = package.and_then(|kind| {
-        let name = format!("DiskReview-{version}-{}", kind.suffix());
+    let checksums = [
+        format!("diskreview_{version}_amd64.deb"),
+        format!("DiskReview-{version}-Linux-x64.AppImage"),
+    ]
+    .into_iter()
+    .filter_map(|name| published.download(&name).map(|asset| (name, asset.digest)))
+    .collect();
+    let newer = (version > *current).then(|| {
+        let asset = package.and_then(|kind| {
+            published.download(&format!("DiskReview-{version}-{}", kind.suffix()))
+        });
+        Release { version, asset }
+    });
+    Ok(CheckedRelease { newer, checksums })
+}
+
+impl Published {
+    fn download(&self, name: &str) -> Option<Download> {
         let url = format!(
             "https://github.com/{REPOSITORY}/releases/download/{}/{name}",
-            published.tag_name
+            self.tag_name
         );
-        let mut matches = published
-            .assets
-            .into_iter()
-            .filter(|asset| asset.name == name);
-        let file = matches.next()?;
-        if matches.next().is_some()
-            || file.browser_download_url != url
-            || !(1..=MAX_PACKAGE).contains(&file.size)
+        let mut candidates = self.assets.iter().filter(|entry| entry.name == name);
+        let asset = candidates.next()?;
+        if candidates.next().is_some()
+            || asset.browser_download_url != url
+            || !(1..=MAX_PACKAGE).contains(&asset.size)
         {
             return None;
         }
-        let digest = file.digest?.strip_prefix("sha256:")?.to_string();
+        let digest = asset.digest.as_deref()?.strip_prefix("sha256:")?;
         if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
         Some(Download {
             url,
-            size: file.size,
-            digest,
+            size: asset.size,
+            digest: digest.to_owned(),
         })
-    });
-    Ok(Some(Release { version, asset }))
+    }
 }
 
 fn curl(seconds: u32, max_bytes: u64) -> Result<Command, String> {
@@ -333,6 +347,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn current_release_exposes_only_canonical_deb_and_appimage_digests() {
+        let version = Version::parse("0.2.0").unwrap();
+        let names = [
+            "diskreview_0.2.0_amd64.deb",
+            "DiskReview-0.2.0-Linux-x64.AppImage",
+        ];
+        let mut published = serde_json::json!({
+            "tag_name":"v0.2.0", "draft":false, "prerelease":false,
+            "assets":names.map(|name|serde_json::json!({
+                "name":name, "size":42,
+                "browser_download_url":format!("https://github.com/{REPOSITORY}/releases/download/v0.2.0/{name}"),
+                "digest":format!("sha256:{}", "a".repeat(64))
+            }))
+        });
+        let parse = |data: &serde_json::Value| {
+            parse_release(data.to_string().as_bytes(), &version, None).unwrap()
+        };
+        let actual = parse(&published);
+        assert!(actual.newer.is_none());
+        assert_eq!(actual.checksums.len(), 2);
+        published["assets"][0]["digest"] = "md5:123".into();
+        published["assets"][1]["browser_download_url"] = "https://example.org/download".into();
+        assert!(parse(&published).checksums.is_empty());
+    }
+
+    #[test]
     fn checks_numeric_versions_and_requires_github_asset_digest() {
         #[cfg(target_os = "linux")]
         let package = Package::Installed;
@@ -349,11 +389,11 @@ mod tests {
         let parse = |value: &serde_json::Value| {
             parse_release(value.to_string().as_bytes(), &current, Some(package))
         };
-        assert!(parse(&release).unwrap().unwrap().installable());
+        assert!(parse(&release).unwrap().newer.unwrap().installable());
         release["assets"][0]["browser_download_url"] = "https://example.org/update".into();
-        assert!(!parse(&release).unwrap().unwrap().installable());
+        assert!(!parse(&release).unwrap().newer.unwrap().installable());
         release["tag_name"] = "v0.1.2".into();
-        assert!(parse(&release).unwrap().is_none());
+        assert!(parse(&release).unwrap().newer.is_none());
         release["tag_name"] = "v0.2.0-rc.1".into();
         assert!(parse(&release).is_err());
     }

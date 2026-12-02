@@ -19,7 +19,9 @@ class SignWindowsTests(unittest.TestCase):
         self.sidecar = self.installer.with_suffix(".exe.sha256")
         self.installer.write_bytes(b"unsigned")
         self.sidecar.write_text("old checksum")
+        self.system_directory = self.dist / "actual-system"
         self.env = {
+            "SystemRoot": str(self.dist / "untrusted-root"),
             PFX_SECRET: base64.b64encode(b"fake PFX").decode(),
             PASSWORD_SECRET: "test password",
             PUBLISHER: "ab" * 32,
@@ -42,6 +44,7 @@ class SignWindowsTests(unittest.TestCase):
             self.assertNotIn(self.env[PASSWORD_SECRET], command)
             self.assertNotIn("/p", command)
             if command[0] != "signtool":
+                self.assertEqual(Path(command[0]), self.system_directory / "WindowsPowerShell" / "v1.0" / "powershell.exe")
                 if kwargs["env"].get("DISKREVIEW_SIGNING_STORE_CLEANUP"):
                     calls.append("cleanup")
                 else:
@@ -71,7 +74,7 @@ class SignWindowsTests(unittest.TestCase):
 
     def test_signs_verifies_updates_checksum_and_cleans_private_store(self):
         run, calls = self.fake_signer()
-        self.assertTrue(sign_installer(self.dist, self.env, signer=lambda _: "signtool", run=run))
+        self.assertTrue(sign_installer(self.dist, self.env, signer=lambda _: "signtool", run=run, system_directory=lambda: self.system_directory))
         self.assertEqual(calls, ["import", "sign", "verify", "cleanup"])
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.installer.read_bytes(), b"signed")
@@ -88,7 +91,7 @@ class SignWindowsTests(unittest.TestCase):
             with self.subTest(reason=reason):
                 run, calls = self.fake_signer(**opts)
                 with self.assertRaisesRegex(ValueError, reason):
-                    sign_installer(self.dist, self.env, signer=lambda _: "signtool", run=run)
+                    sign_installer(self.dist, self.env, signer=lambda _: "signtool", run=run, system_directory=lambda: self.system_directory)
                 self.assertEqual(calls, expected)
                 self.assertEqual(self.installer.read_bytes(), b"unsigned")
                 self.assertEqual(self.sidecar.read_text(), "old checksum")

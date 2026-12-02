@@ -72,7 +72,7 @@ impl Tree {
     }
 }
 
-pub fn read(root: &Path, stop: &AtomicBool, mut progress: impl FnMut(usize)) -> io::Result<Tree> {
+pub fn read(root: &Path, stop: &AtomicBool, progress: impl FnMut(usize)) -> io::Result<Tree> {
     let profile = directories::BaseDirs::new()
         .ok_or_else(|| io::Error::other(crate::i18n::text("Профиль пользователя недоступен.")))?;
     if !within_profile(profile.home_dir(), root) {

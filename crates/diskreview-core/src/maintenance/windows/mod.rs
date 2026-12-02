@@ -191,12 +191,69 @@ impl Drop for ServiceLock {
     }
 }
 
-fn set_mode(service: Service, mode: Mode) -> Result<(), String> {
-    let command = system_dir()
+const RESTORE_POINT_CANCELLED: u32 = 0x4452_5201;
+
+fn restore_point_script() -> String {
+    let english = if crate::i18n::english() {
+        "$true"
+    } else {
+        "$false"
+    };
+    format!(
+        "$ErrorActionPreference = 'Stop'\n$diskReviewEnglish = {english}\n{}\n",
+        include_str!("scripts/restore-point.ps1")
+    )
+}
+
+fn restore_point_cancelled() -> &'static str {
+    crate::i18n::text("Системное изменение отменено после проверки точки восстановления.")
+}
+
+/// Used by the already elevated registry worker before it opens an HKLM write transaction.
+pub(crate) fn before_machine_change() -> Result<(), String> {
+    let script = restore_point_script()
+        + "if (Confirm-DiskReviewRestorePoint) { 'allowed' } else { 'declined' }";
+    match powershell(&script, None, None)
         .map_err(|error| error.to_string())?
-        .join("sc.exe");
-    let args = format!("config {} start= {}", service.key(), mode.arg());
-    let code = run_elevated(&command, OsStr::new(&args))?;
+        .as_str()
+    {
+        "allowed" => Ok(()),
+        "declined" => Err(restore_point_cancelled().into()),
+        _ => Err(
+            crate::i18n::text("Windows не подтвердила продолжение системного изменения.").into(),
+        ),
+    }
+}
+
+fn run_after_restore_point(operation: &str) -> Result<u32, String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let script = restore_point_script()
+        + &format!("if (!(Confirm-DiskReviewRestorePoint)) {{ exit {RESTORE_POINT_CANCELLED} }}\n")
+        + operation;
+    let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let arguments = format!(
+        "-NoProfile -NonInteractive -EncodedCommand {}",
+        STANDARD.encode(bytes)
+    );
+    let powershell = system_dir()
+        .map_err(|error| error.to_string())?
+        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+    let code = run_elevated(&powershell, OsStr::new(&arguments))?;
+    if code == RESTORE_POINT_CANCELLED {
+        Err(restore_point_cancelled().into())
+    } else {
+        Ok(code)
+    }
+}
+
+fn set_mode(service: Service, mode: Mode) -> Result<(), String> {
+    // Service key and mode are fixed enum values, never shell input.
+    let args = format!(
+        "& (Join-Path ([Environment]::SystemDirectory) 'sc.exe') config {} start= {}\nexit $LASTEXITCODE",
+        service.key(),
+        mode.arg()
+    );
+    let code = run_after_restore_point(&args)?;
     if code == 0 {
         Ok(())
     } else {

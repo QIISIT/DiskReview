@@ -5,6 +5,45 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Mount {
+    device: u64,
+    id: u64,
+}
+
+pub(super) fn mount_of(path: &Path) -> io::Result<Mount> {
+    use std::os::fd::AsRawFd as _;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)?;
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?;
+    let id = info
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:"))
+        .and_then(|value| value.trim().parse().ok())
+        .ok_or_else(|| {
+            io::Error::other(crate::i18n::text(
+                "Не удалось определить точку монтирования.",
+            ))
+        })?;
+    Ok(Mount {
+        device: file.metadata()?.dev(),
+        id,
+    })
+}
+
+impl Mount {
+    pub(super) fn require(self, actual: Self) -> io::Result<()> {
+        if self == actual {
+            return Ok(());
+        }
+        Err(io::Error::other(crate::i18n::text(
+            "Путь находится на другой точке монтирования или томе.",
+        )))
+    }
+}
+
 pub fn cache_paths(base: &BaseDirs) -> (&Path, PathBuf, [&'static str; 3]) {
     (
         base.cache_dir(),
@@ -213,5 +252,22 @@ mod tests {
         assert!(!process_is_dead("126 (looks) Z like a state) S 1 2"));
         assert!(!process_is_dead("127 (firefox) R 1 2"));
         assert!(!process_is_dead("invalid process record"));
+    }
+}
+
+#[cfg(test)]
+mod mount_tests {
+    use super::*;
+
+    #[test]
+    fn mount_guard_distinguishes_bind_mounts_on_the_same_device() {
+        let home = Mount { device: 8, id: 101 };
+        assert!(home.require(home).is_ok());
+        assert!(home.require(Mount { device: 8, id: 102 }).is_err());
+        assert!(home.require(Mount { device: 9, id: 101 }).is_err());
+        let fixture = tempfile::tempdir().unwrap();
+        let child = fixture.path().join("subfolder");
+        fs::create_dir(&child).unwrap();
+        assert_eq!(mount_of(fixture.path()).unwrap(), mount_of(&child).unwrap());
     }
 }

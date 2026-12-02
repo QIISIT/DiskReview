@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,21 @@ def find_signtool(environ):
     raise ValueError("Windows SDK SignTool was not found.")
 
 
-def sign(target, environ, *, signer=find_signtool, run=subprocess.run):
+def windows_system_directory():
+    """Resolve Windows' system directory without trusting environment variables."""
+    if os.name != "nt":
+        raise ValueError("Windows signing requires a Windows system directory.")
+    get_directory = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW
+    get_directory.argtypes = (ctypes.c_wchar_p, ctypes.c_uint)
+    get_directory.restype = ctypes.c_uint
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = get_directory(buffer, len(buffer))
+    if not 0 < length < len(buffer):
+        raise OSError(ctypes.get_last_error(), "Could not resolve the Windows system directory.")
+    return Path(buffer.value)
+
+
+def sign(target, environ, *, signer=find_signtool, run=subprocess.run, system_directory=windows_system_directory):
     encoded = "".join(environ.get(PFX_SECRET, "").split())
     pin = environ.get(PUBLISHER, "").strip().lower()
     expected = environ.get(REQUIRE_SIGNING, "").strip().lower() in ("true", "1")
@@ -59,7 +74,7 @@ def sign(target, environ, *, signer=find_signtool, run=subprocess.run):
     child_env = {name: value for name, value in environ.items()
                  if name not in (PFX_SECRET, PASSWORD_SECRET)}
     child_env["DISKREVIEW_SIGNING_STORE"] = f"DiskReviewSigning{uuid4().hex}"
-    shell = Path(environ.get("SystemRoot", r"C:\Windows")) / r"System32\WindowsPowerShell\v1.0\powershell.exe"
+    shell = system_directory() / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     store_command = [str(shell), "-NoProfile", "-NonInteractive", "-File",
                      str(Path(__file__).resolve().with_name("signing_store.ps1"))]
 

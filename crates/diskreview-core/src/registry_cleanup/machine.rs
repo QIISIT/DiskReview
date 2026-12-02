@@ -188,6 +188,7 @@ pub fn machine_action(id: &str, payload: &str) -> Result<(), Box<dyn std::error:
             crate::i18n::text("Запись SharedDLLs больше не соответствует проверке.").into(),
         );
     }
+    crate::maintenance::windows::before_machine_change()?;
     let (parent, leaf) = SHARED.rsplit_once('\\').unwrap();
     let parent = open_path(HKLM, parent)?;
     let tx = Transaction::new()?;

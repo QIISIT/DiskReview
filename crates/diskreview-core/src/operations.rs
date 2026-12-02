@@ -358,17 +358,15 @@ pub(crate) fn process(
                     if error.kind() == io::ErrorKind::NotFound && scan::same_parent(candidate) =>
                 {
                     match mode {
-                        RemovalMode::Trash => {
-                            (Outcome::Moved, "Передано системной корзине.".into())
-                        }
+                        RemovalMode::Trash => (
+                            Outcome::Moved,
+                            crate::i18n::text("Передано системной корзине.").into(),
+                        ),
                         RemovalMode::Permanent => (
                             Outcome::Deleted,
                             crate::i18n::text("Удалено безвозвратно.").into(),
                         ),
                     }
-                }
-                (Err(error), Ok(meta)) if same_entry(candidate, &meta) => {
-                    (Outcome::Failed, format!("Файл остался на месте. {error}"))
                 }
                 (Err(error), Ok(meta)) if same_entry(candidate, &meta) => (
                     Outcome::Failed,

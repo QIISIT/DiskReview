@@ -29,12 +29,12 @@ pub enum Status {
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Cache => "Кэш распознан",
-            Self::Protected => "Защищён",
-            Self::Skipped => "Пропущен",
-            Self::Moved => "В корзине",
+            Self::Cache => crate::i18n::text("Кэш распознан"),
+            Self::Protected => crate::i18n::text("Защищён"),
+            Self::Skipped => crate::i18n::text("Пропущен"),
+            Self::Moved => crate::i18n::text("В корзине"),
             Self::Deleted => crate::i18n::text("Удалён безвозвратно"),
-            Self::Verify => "Проверить",
+            Self::Verify => crate::i18n::text("Проверить"),
         }
     }
 }
@@ -547,7 +547,7 @@ pub(crate) fn inspect(
             None,
         )));
     }
-    if !platform::owned(&path, &metadata) {
+    if !platform::owned(path, &metadata) {
         return Ok(None);
     }
     if rules::personal_extension(&ext)
@@ -777,6 +777,8 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
 
 /// Validate the exact reviewed object inside the recycle backend, after its setup.
 pub(crate) fn checked_for_recycle(candidate: &Candidate) -> io::Result<fs::File> {
+    #[cfg(target_os = "linux")]
+    platform::check_home_mount(candidate.path())?;
     if !same_parent(candidate) {
         return Err(io::Error::other(crate::i18n::text(
             "Расположение файла изменилось после проверки.",
@@ -791,8 +793,8 @@ pub(crate) fn validate_opened(candidate: &Candidate, file: &fs::File) -> io::Res
     let opened = file.metadata()?;
     if !opened.is_file()
         || platform::special(&opened)
-        || !platform::owned_open(&file, &opened)
-        || platform::identity(&file, &opened)? != candidate.identity
+        || !platform::owned_open(file, &opened)
+        || platform::identity(file, &opened)? != candidate.identity
         || opened.len() != candidate.size()
         || opened.modified()? != candidate.modified
     {
