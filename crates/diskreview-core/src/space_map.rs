@@ -222,14 +222,16 @@ impl<F: FnMut(usize)> Walk<'_, F> {
             ids.push(id);
             total = total.saturating_add(self.tree.nodes[id].bytes);
         }
-        ids.sort_unstable_by(|&left, &right| {
-            let left = &self.tree.nodes[left];
-            let right = &self.tree.nodes[right];
-            right
-                .bytes
-                .cmp(&left.bytes)
-                .then_with(|| left.path.cmp(&right.path))
-        });
+        if !self.stop.load(Relaxed) {
+            ids.sort_unstable_by(|&left, &right| {
+                let left = &self.tree.nodes[left];
+                let right = &self.tree.nodes[right];
+                right
+                    .bytes
+                    .cmp(&left.bytes)
+                    .then_with(|| left.path.cmp(&right.path))
+            });
+        }
         let node = &mut self.tree.nodes[parent];
         node.children = ids;
         node.bytes = total;
@@ -363,6 +365,23 @@ pub fn review(tree: &Tree, id: usize, stop: &AtomicBool) -> Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_during_large_directory_returns_partial_tree() {
+        let root = crate::platform::test_tempdir();
+        for i in 0..512 {
+            std::fs::write(root.path().join(i.to_string()), [0]).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let tree = read_tree(root.path(), &stop, |count| {
+            if count >= 256 {
+                stop.store(true, Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(tree.stopped);
+        assert_eq!(tree.entries, 256);
+    }
 
     #[test]
     fn folder_sizes_include_descendants_and_stop_is_honored() {
