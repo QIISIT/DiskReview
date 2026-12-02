@@ -224,7 +224,11 @@ pub(super) fn checked(
     roots: &[PathBuf],
     restoring: bool,
 ) -> io::Result<RegKey> {
-    let reject = || io::Error::other("Запись изменилась либо не входит в разрешённую категорию.");
+    let reject = || {
+        io::Error::other(crate::i18n::text(
+            "Запись изменилась либо не входит в разрешённую категорию.",
+        ))
+    };
     let r = entry.reference.as_ref().ok_or_else(reject)?;
     if !valid(entry, roots) {
         return Err(reject());

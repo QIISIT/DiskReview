@@ -44,23 +44,23 @@ impl Scenario {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Home => "Домашний ПК",
-            Self::NoFax => "Без факса",
-            Self::NoPrint => "Без принтеров и печати в PDF",
-            Self::NoXbox => "Без Xbox, Game Pass и Game Bar",
-            Self::NoController => "Без контроллеров и аксессуаров Xbox",
-            Self::NoMaps => "Без офлайн-карт",
-            Self::NoLocation => "Без определения местоположения",
-            Self::NoPhone => "Без «Связи с телефоном»",
-            Self::NoCellular => "Без мобильной связи",
-            Self::NoInsider => "Вне программы Windows Insider",
-            Self::NoVr => "Без гарнитуры VR или Mixed Reality",
-            Self::NoHotspot => "Без мобильной точки доступа",
-            Self::NoSharing => "Без общего доступа к Интернету",
-            Self::NoRdp => "Без входящего удалённого рабочего стола",
-            Self::OnDemand => "Запуск по требованию",
-            Self::RareSearch => "Поиск используется редко",
-            Self::NoTouch => "Настольный ПК без сенсора и пера",
+            Self::Home => crate::i18n::text("Домашний ПК"),
+            Self::NoFax => crate::i18n::text("Без факса"),
+            Self::NoPrint => crate::i18n::text("Без принтеров и печати в PDF"),
+            Self::NoXbox => crate::i18n::text("Без Xbox, Game Pass и Game Bar"),
+            Self::NoController => crate::i18n::text("Без контроллеров и аксессуаров Xbox"),
+            Self::NoMaps => crate::i18n::text("Без офлайн-карт"),
+            Self::NoLocation => crate::i18n::text("Без определения местоположения"),
+            Self::NoPhone => crate::i18n::text("Без «Связи с телефоном»"),
+            Self::NoCellular => crate::i18n::text("Без мобильной связи"),
+            Self::NoInsider => crate::i18n::text("Вне программы Windows Insider"),
+            Self::NoVr => crate::i18n::text("Без гарнитуры VR или Mixed Reality"),
+            Self::NoHotspot => crate::i18n::text("Без мобильной точки доступа"),
+            Self::NoSharing => crate::i18n::text("Без общего доступа к Интернету"),
+            Self::NoRdp => crate::i18n::text("Без входящего удалённого рабочего стола"),
+            Self::OnDemand => crate::i18n::text("Запуск по требованию"),
+            Self::RareSearch => crate::i18n::text("Поиск используется редко"),
+            Self::NoTouch => crate::i18n::text("Настольный ПК без сенсора и пера"),
         }
     }
 }
@@ -75,9 +75,11 @@ pub struct Recommendation {
 
 impl Recommendation {
     pub fn detail(&self) -> String {
-        format!(
+        localized_format!(
             "{}\nРиск — {}\nОставьте текущий режим, если {}",
-            self.purpose, self.risk, self.keep_when
+            self.purpose,
+            self.risk,
+            self.keep_when
         )
     }
 }
@@ -99,9 +101,9 @@ macro_rules! recommendations {
                     $(Self::$name => Recommendation {
                         scenario: Scenario::$scenario,
                         target: Mode::$target,
-                        purpose: $purpose,
-                        risk: $risk,
-                        keep_when: $keep,
+                        purpose: crate::i18n::text($purpose),
+                        risk: crate::i18n::text($risk),
+                        keep_when: crate::i18n::text($keep),
                     }),+
                 }
             }

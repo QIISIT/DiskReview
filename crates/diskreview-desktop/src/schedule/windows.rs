@@ -33,7 +33,7 @@ pub(super) fn configure(exe: &Path, schedule: Schedule) -> io::Result<()> {
         )
         .output()?;
     if !output.status.success() {
-        return Err(io::Error::other(format!(
+        return Err(io::Error::other(diskreview_core::localized_format!(
             "Планировщик заданий Windows не принял настройки (код {}).",
             output.status.code().unwrap_or_default(),
         )));
@@ -48,9 +48,9 @@ pub(super) fn notify(exe: &Path, message: &str, plan: i64) -> io::Result<()> {
     match status.code() {
         Some(0) => Ok(()),
         Some(2) => super::review(exe, plan),
-        _ => Err(io::Error::other(
+        _ => Err(io::Error::other(diskreview_core::i18n::text(
             "Windows не показала уведомление DiskReview.",
-        )),
+        ))),
     }
 }
 

@@ -1,3 +1,5 @@
+import { Locale } from "locale.slint";
+export { Locale }
 import { CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { Action, Colors, Sidebar, TopBar } from "shell.slint";
 import { CleanupCategories, CleanupCategoryRow, RegistryCleanup, RegistryRow } from "cleanup.slint";
@@ -52,6 +54,9 @@ component ResultLine inherits Rectangle {
     in property <bool> active;
     in property <bool> enabled;
     callback picked();
+    callback step(int);
+    in property <bool> keyboard-target;
+    changed keyboard-target => { if self.keyboard-target { focus.focus(); } }
     callback choose(bool);
 
     height: 54px;
@@ -100,12 +105,15 @@ component ResultLine inherits Rectangle {
         width: 31px;
         checked: root.entry.marked;
         enabled: root.enabled;
-        accessible-label: "Выбрать " + root.entry.name;
+        accessible-label: Locale.text("Выбрать ") + root.entry.name;
         toggled => { root.choose(self.checked); }
     }
     focus := FocusScope {
         width: 0px;
         key-pressed(event) => {
+            if event.text == Key.UpArrow {root.step(-1);return accept;}
+            if event.text == Key.DownArrow {root.step(1);return accept;}
+            if event.text == " " && root.entry.can_choose {root.choose(!root.entry.marked);return accept;}
             if event.text == " " || event.text == "\n" {
                 root.picked();
                 return accept;
@@ -165,7 +173,7 @@ component CleanupCard inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "Обзор диска";
+    title: Locale.text("Обзор диска");
     preferred-width: 1100px;
     preferred-height: 690px;
     min-width: 750px;
@@ -180,6 +188,7 @@ export component AppWindow inherits Window {
     in-out property <color> background-choice <=> Colors.background-choice;
     in-out property <bool> dim-background <=> Colors.dim;
     out property <bool> light-surface: Colors.light-surface;
+    in property <int> keyboard-row: -1;
     in-out property <int> section: 0;
     in-out property <string> query;
     in-out property <int> filter: 0;
@@ -189,7 +198,7 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     in property <bool> cancelable: true;
     in property <bool> has-report;
-    in property <string> status: "Готово к проверке";
+    in property <string> status: Locale.text("Готово к проверке");
     in property <string> scanned: "—";
     in property <string> cache-size: "—";
     in property <string> protected-count: "—";
@@ -256,7 +265,7 @@ export component AppWindow inherits Window {
     in property <[CleanupCategoryRow]> registry-categories;
     callback registry_filter(int, bool);
     in property <[RegistryRow]> registry-rows;
-    in property <string> registry-message: "Проверку можно запустить здесь или из глубокой очистки.";
+    in property <string> registry-message: Locale.text("Проверку можно запустить здесь или из глубокой очистки.");
     in property <[string]> registry-backups;
     in-out property <int> registry-backup-index: -1;
     in property <int> registry-count;
@@ -272,7 +281,7 @@ export component AppWindow inherits Window {
     in-out property <string> map-path;
     in property <string> map-current;
     in property <string> map-selection;
-    in property <string> map-note: "Выберите папку или диск. Размеры рассчитываются по обычным файлам.";
+    in property <string> map-note: Locale.text("Выберите папку или диск. Размеры рассчитываются по обычным файлам.");
     in property <int> map-selected: -1;
     in property <string> map-page;
     in property <bool> map-prev;
@@ -386,6 +395,7 @@ export component AppWindow inherits Window {
     callback filters_changed();
     callback section_requested(int);
     callback page_requested(int);
+    callback result_step(int,int);
     callback row_selected(int);
     callback protect_selected();
     callback unprotect_selected();
@@ -422,16 +432,16 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 12px;
                     Text {
-                        text: root.section == 0 ? "Состояние диска" :
-                            root.section == 1 ? "Очистка файлов" :
-                            root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : root.settings-tab == 7 ? "Расписание проверки" : root.settings-tab == 8 ? "Свои правила" : root.settings-tab == 9 ? "Автозапуск Windows" : root.settings-tab == 10 ? "Фоновый режим" : "Настройки") :
-                            root.section == 5 ? "Проверка плана" :
-                            root.section == 6 ? "Приложения" :
-                            root.section == 7 ? "Резервные копии" :
-                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : root.section == 11 ? "Следы активности" :
-                            root.section == 12 ? "Снимки реестра" : root.section == 13 ? "Редактор реестра" :
-                            root.section == 15 ? "Остатки обновлений Windows" : root.section == 14 ? "Наблюдение установки" : "Журнал";
+                        text: root.section == 0 ? Locale.text("Состояние диска") :
+                            root.section == 1 ? Locale.text("Очистка файлов") :
+                            root.section == 2 ? Locale.text("Личные файлы") :
+                            root.section == 3 ? (root.settings-tab == 3 ? Locale.text("Службы") : root.settings-tab == 5 ? Locale.text("Оформление") : root.settings-tab == 6 ? Locale.text("Обновления") : root.settings-tab == 7 ? Locale.text("Расписание проверки") : root.settings-tab == 8 ? Locale.text("Свои правила") : root.settings-tab == 9 ? Locale.text("Автозапуск Windows") : root.settings-tab == 10 ? Locale.text("Фоновый режим") : Locale.text("Настройки")) :
+                            root.section == 5 ? Locale.text("Проверка плана") :
+                            root.section == 6 ? Locale.text("Приложения") :
+                            root.section == 7 ? Locale.text("Резервные копии") :
+                            root.section == 8 ? Locale.text("Карта места") : root.section == 9 ? Locale.text("Очистка реестра") : root.section == 10 ? Locale.text("Остатки после удаления") : root.section == 11 ? Locale.text("Следы активности") :
+                            root.section == 12 ? Locale.text("Снимки реестра") : root.section == 13 ? Locale.text("Редактор реестра") :
+                            root.section == 15 ? Locale.text("Остатки обновлений Windows") : root.section == 14 ? Locale.text("Наблюдение установки") : Locale.text("Журнал");
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
@@ -440,40 +450,40 @@ export component AppWindow inherits Window {
                         overflow: elide;
                     }
                     if root.section == 6 && root.native-windows : Action {
-                        label: "Наблюдение установки"; enabled: !root.busy;
+                        label: Locale.text("Наблюдение установки"); enabled: !root.busy;
                         clicked => { root.section_requested(14); }
                     }
                     if root.section == 9 && root.native-windows : Action {
-                        label: "Снимки"; enabled: !root.busy;
+                        label: Locale.text("Снимки"); enabled: !root.busy;
                         clicked => { root.section_requested(12); }
                     }
                     if root.section == 9 && root.native-windows : Action {
-                        label: "Редактор и поиск"; enabled: !root.busy;
+                        label: Locale.text("Редактор и поиск"); enabled: !root.busy;
                         clicked => { root.section_requested(13); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab >= 5 : Action {
-                        label: "К настройкам";
+                        label: Locale.text("К настройкам");
                         clicked => { root.settings_requested(0); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
-                        label: "Расписание";
+                        label: Locale.text("Расписание");
                         clicked => { root.settings_requested(7); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
-                        label: "Обновления";
+                        label: Locale.text("Обновления");
                         clicked => { root.settings_requested(6); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab < 5 : Action {
-                        label: "Оформление";
+                        label: Locale.text("Оформление");
                         clicked => { root.settings_requested(5); }
                     }
                     if root.section == 6 && root.native-windows && root.has-leftover-report : Action {
-                        label: "Последние остатки";
+                        label: Locale.text("Последние остатки");
                         enabled: !root.busy;
                         clicked => { root.section_requested(10); }
                     }
                     if (root.section == 6 || root.section == 7 || root.busy) && (!root.busy || root.cancelable) : Action {
-                        label: root.busy ? "Остановить" : "Обновить";
+                        label: root.busy ? Locale.text("Остановить") : Locale.text("Обновить");
                         enabled: root.native-profile;
                         primary: true;
                         clicked => {
@@ -488,17 +498,17 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     spacing: 14px;
                     Text {
-                        text: root.profile-index == 0 ? "Профиль Windows" : "Профиль Linux";
+                        text: root.profile-index == 0 ? Locale.text("Профиль Windows") : Locale.text("Профиль Linux");
                         font-size: 18px; font-weight: 650; color: Colors.ink;
                     }
                     Text {
                         text: root.profile-index == 0 ?
-                            "Кэш браузеров и каталог Temp." :
-                            "Кэш браузеров и каталог /tmp.";
+                            Locale.text("Кэш браузеров и каталог Temp.") :
+                            Locale.text("Кэш браузеров и каталог /tmp.");
                         color: Colors.mute; wrap: word-wrap;
                     }
                     Text {
-                        text: "Чтобы запустить проверку, откройте DiskReview в выбранной системе.";
+                        text: Locale.text("Чтобы запустить проверку, откройте DiskReview в выбранной системе.");
                         color: Colors.mute; wrap: word-wrap;
                     }
                     Rectangle { vertical-stretch: 1; }
@@ -509,31 +519,31 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 12px;
                         CleanupCard {
-                            heading: "Быстрая очистка";
-                            description: root.native-windows ? "Основные профили браузеров и старые временные файлы пользователя." :
-                                "Кэш основных профилей браузеров.";
-                            button: "Начать быструю";
+                            heading: Locale.text("Быстрая очистка");
+                            description: root.native-windows ? Locale.text("Основные профили браузеров и старые временные файлы пользователя.") :
+                                Locale.text("Кэш основных профилей браузеров.");
+                            button: Locale.text("Начать быструю");
                             primary: true;
                             enabled: !root.busy;
                             requested => { root.scan_requested(false); }
                         }
                         CleanupCard {
-                            heading: "Глубокая очистка";
-                            description: root.native-windows ? "Все найденные профили, кэш программ, дампы и устаревшие пути запуска в реестре." :
-                                "Дополнительные браузеры, кэш приложений и обзор временных файлов.";
-                            button: "Начать глубокую";
+                            heading: Locale.text("Глубокая очистка");
+                            description: root.native-windows ? Locale.text("Все найденные профили, кэш программ, дампы и устаревшие пути запуска в реестре.") :
+                                Locale.text("Дополнительные браузеры, кэш приложений и обзор временных файлов.");
+                            button: Locale.text("Начать глубокую");
                             enabled: !root.busy;
                             requested => { root.scan_requested(true); }
                         }
                     }
                     if root.has-report : HorizontalLayout {
                         spacing: 10px;
-                        Metric { caption: "Проверено записей"; value: root.scanned; }
-                        Metric { caption: "Доступно для очистки"; value: root.cache-size; emphasis: Colors.accent-ink; }
-                        Metric { caption: "Защищено файлов"; value: root.protected-count; emphasis: Colors.protected; }
+                        Metric { caption: Locale.text("Проверено записей"); value: root.scanned; }
+                        Metric { caption: Locale.text("Доступно для очистки"); value: root.cache-size; emphasis: Colors.accent-ink; }
+                        Metric { caption: Locale.text("Защищено файлов"); value: root.protected-count; emphasis: Colors.protected; }
                     }
                     if root.has-report : HorizontalLayout {
-                        Action { label: "Открыть результаты"; clicked => { root.section_requested(1); } }
+                        Action { label: Locale.text("Открыть результаты"); clicked => { root.section_requested(1); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
                     Rectangle { vertical-stretch: 1; }
@@ -545,42 +555,42 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 8px;
                         if root.section == 1 : Action {
-                            label: "Быстрая очистка"; enabled: !root.busy;
+                            label: Locale.text("Быстрая очистка"); enabled: !root.busy;
                             clicked => { root.scan_requested(false); }
                         }
                         if root.section == 1 : Action {
-                            label: "Глубокая очистка"; enabled: !root.busy;
+                            label: Locale.text("Глубокая очистка"); enabled: !root.busy;
                             clicked => { root.scan_requested(true); }
                         }
                         Rectangle { horizontal-stretch: 1; }
                         if root.section == 1 && root.has-report : Action {
-                            label: "Журнал";
+                            label: Locale.text("Журнал");
                             clicked => { root.section_requested(4); }
                         }
                         Action {
-                            label: "Исключения";
+                            label: Locale.text("Исключения");
                             clicked => { root.section_requested(3); root.settings_requested(0); }
                         }
                     }
                     if root.section == 1 : HorizontalLayout {
                         spacing: 8px;
-                        Action { label: "Категории"; active: !root.cleanup-files; clicked => { root.cleanup-files = false; } }
-                        Action { label: "Файлы"; active: root.cleanup-files; clicked => { root.cleanup-files = true; } }
+                        Action { label: Locale.text("Категории"); active: !root.cleanup-files; clicked => { root.cleanup-files = false; } }
+                        Action { label: Locale.text("Файлы"); active: root.cleanup-files; clicked => { root.cleanup-files = true; } }
                         Rectangle { horizontal-stretch: 1; }
-                        if root.native-windows : Action { label: "Обновления Windows"; enabled: !root.busy; clicked => { root.section_requested(15); } }
+                        if root.native-windows : Action { label: Locale.text("Обновления Windows"); enabled: !root.busy; clicked => { root.section_requested(15); } }
                         if root.native-windows : Action {
-                            label: "Следы активности"; enabled: !root.busy;
+                            label: Locale.text("Следы активности"); enabled: !root.busy;
                             clicked => { root.section_requested(11); }
                         }
                         if root.native-windows : Action {
-                            label: root.registry-total > 0 ? "Реестр (" + root.registry-total + ")" : "Реестр";
+                            label: root.registry-total > 0 ? Locale.text("Реестр (") + root.registry-total + ")" : Locale.text("Реестр");
                             enabled: !root.busy; clicked => { root.section_requested(9); }
                         }
                     }
                     if root.section == 1 && !root.cleanup-files : VerticalLayout {
                         vertical-stretch: 1;
                         if root.cleanup-categories.length == 0 : Text {
-                            text: root.has-report ? "Подходящие файлы не найдены." : "Запустите быструю или глубокую проверку.";
+                            text: root.has-report ? Locale.text("Подходящие файлы не найдены.") : Locale.text("Запустите быструю или глубокую проверку.");
                             color: Colors.mute; wrap: word-wrap;
                         }
                         CleanupCategories {
@@ -594,18 +604,18 @@ export component AppWindow inherits Window {
                     if root.section == 1 && root.result-group != "" : HorizontalLayout {
                         spacing: 8px;
                         Text { text: root.result-group; color: Colors.accent-ink; vertical-alignment: center; }
-                        Action { label: "Все файлы"; clicked => { root.clear_map_group(); } }
+                        Action { label: Locale.text("Все файлы"); clicked => { root.clear_map_group(); } }
                         Rectangle { horizontal-stretch: 1; }
                     }
                     HorizontalLayout {
                         spacing: 8px;
                         LineEdit {
-                            placeholder-text: "Имя или путь";
+                            placeholder-text: Locale.text("Имя или путь");
                             text <=> root.query;
                             edited => { root.filters_changed(); }
                         }
                         if root.section == 1 : ComboBox {
-                            model: ["Все файлы", "Подходит для очистки", "Защищённые", "Пропущенные", "В корзине", "Проверить"];
+                            model: [Locale.text("Все файлы"), Locale.text("Подходит для очистки"), Locale.text("Защищённые"), Locale.text("Пропущенные"), Locale.text("В корзине"), Locale.text("Проверить")];
                             current-index <=> root.filter;
                             horizontal-stretch: 0;
                             selected => { root.filters_changed(); }
@@ -622,18 +632,20 @@ export component AppWindow inherits Window {
                             border-color: Colors.line;
                             if root.results.length > 0 : ListView {
                                 x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
-                                for item in root.results : ResultLine {
+                                for item[row-index] in root.results : ResultLine {
                                     entry: item;
                                     active: root.detail-id == item.id;
                                     enabled: !root.busy;
                                     picked => { root.row_selected(item.id); }
+                                    keyboard-target: root.keyboard-row == item.id;
+                                    step(delta) => {root.result_step(item.id,delta);}
                                     choose(value) => { root.mark_requested(item.id, value); }
                                 }
                             }
                             if root.results.length == 0 : Text {
                                 x: 14px; y: 12px; width: parent.width - 28px;
-                                text: root.busy ? "Идёт проверка…" :
-                                      root.has-report ? "По этим условиям файлы не найдены." : "Запустите проверку, чтобы увидеть результаты.";
+                                text: root.busy ? Locale.text("Идёт проверка…") :
+                                      root.has-report ? Locale.text("По этим условиям файлы не найдены.") : Locale.text("Запустите проверку, чтобы увидеть результаты.");
                                 color: Colors.mute; wrap: word-wrap;
                             }
                         }
@@ -649,9 +661,9 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 padding: 12px;
                                 spacing: 7px;
-                                Text { text: "Сведения"; font-weight: 700; color: Colors.ink; font-size: 16px; }
+                                Text { text: Locale.text("Сведения"); font-weight: 700; color: Colors.ink; font-size: 16px; }
                                 if root.detail-id < 0 : Text {
-                                    text: "Выберите файл, чтобы открыть путь и причину.";
+                                    text: Locale.text("Выберите файл, чтобы открыть путь и причину.");
                                     color: Colors.mute; wrap: word-wrap;
                                 }
                                 if root.detail-id >= 0 : ScrollView {
@@ -676,16 +688,16 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 if root.detail-id >= 0 && root.detail-kind != 4 : Action {
-                                    label: "Открыть папку";
+                                    label: Locale.text("Открыть папку");
                                     clicked => { root.file_location_requested(); }
                                 }
                                 if root.can-trash-personal : Action {
-                                    label: "В корзину…";
+                                    label: Locale.text("В корзину…");
                                     enabled: !root.busy;
                                     clicked => { if root.prepare_personal_deletion() { personal_popup.show(); } }
                                 }
                                 if root.can-protect || root.can-unprotect : Action {
-                                    label: root.can-unprotect ? "Снять исключение" : "Добавить в исключения";
+                                    label: root.can-unprotect ? Locale.text("Снять исключение") : Locale.text("Добавить в исключения");
                                     enabled: !root.busy;
                                     clicked => {
                                         if root.can-unprotect { root.unprotect_selected(); }
@@ -697,28 +709,28 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Action { label: "Назад"; enabled: root.has-previous; clicked => { root.page_requested(-1); } }
+                        Action { label: Locale.text("Назад"); enabled: root.has-previous; clicked => { root.page_requested(-1); } }
                         Text { text: root.page-label; horizontal-stretch: 1; color: Colors.mute; vertical-alignment: center; }
-                        Action { label: "Дальше"; enabled: root.has-next; clicked => { root.page_requested(1); } }
+                        Action { label: Locale.text("Дальше"); enabled: root.has-next; clicked => { root.page_requested(1); } }
                     }
                     if root.section == 1 && root.has-report && !root.busy && !root.can-clean : Text {
-                        text: "Для выбранного режима нет подходящих файлов. Выберите файл, чтобы увидеть причину и доступные действия.";
+                        text: Locale.text("Для выбранного режима нет подходящих файлов. Выберите файл, чтобы увидеть причину и доступные действия.");
                         color: Colors.mute; wrap: word-wrap;
                     }
                     }
                     if root.section == 1 && root.has-report : HorizontalLayout {
                         spacing: 8px;
                         Action {
-                            label: root.cleanup-files && root.result-group != "" ? "Выбрать категорию" : "Рекомендуемые"; enabled: !root.busy && root.can-clean;
+                            label: root.cleanup-files && root.result-group != "" ? Locale.text("Выбрать категорию") : Locale.text("Рекомендуемые"); enabled: !root.busy && root.can-clean;
                             clicked => { root.mark_all(true); }
                         }
                         Action {
-                            label: "Снять выбор"; enabled: !root.busy && root.marked-count > 0;
+                            label: Locale.text("Снять выбор"); enabled: !root.busy && root.marked-count > 0;
                             clicked => { root.mark_all(false); }
                         }
                         Rectangle { horizontal-stretch: 1; }
                         Action {
-                            label: "Очистить (" + root.marked-count + " · " + root.marked-size + ")…";
+                            label: Locale.text("Очистить (") + root.marked-count + " · " + root.marked-size + ")…";
                             primary: true;
                             enabled: !root.busy && root.marked-count > 0;
                             clicked => { root.section_requested(5); }
@@ -731,7 +743,7 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Text { text: root.plan-size; color: Colors.accent-ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
                     Text {
-                        text: "Если в плане есть кэш работающего приложения, закройте это приложение. Место освободится после очистки корзины.";
+                        text: Locale.text("Если в плане есть кэш работающего приложения, закройте это приложение. Место освободится после очистки корзины.");
                         color: Colors.mute; wrap: word-wrap;
                     }
                     if root.cleanup-message != "" : Text {
@@ -762,7 +774,7 @@ export component AppWindow inherits Window {
                                 VerticalLayout {
                                     alignment: center;
                                     Action {
-                                        label: "Убрать";
+                                        label: Locale.text("Убрать");
                                         enabled: !root.busy;
                                         clicked => { root.mark_requested(item.id, false); }
                                     }
@@ -772,10 +784,10 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Action { label: "Вернуться к выбору"; enabled: !root.busy; clicked => { root.section_requested(1); } }
+                        Action { label: Locale.text("Вернуться к выбору"); enabled: !root.busy; clicked => { root.section_requested(1); } }
                         Rectangle { horizontal-stretch: 1; }
                         Action {
-                            label: "Переместить в корзину";
+                            label: Locale.text("Переместить в корзину");
                             primary: true;
                             enabled: !root.busy && root.marked-count > 0;
                             clicked => { root.cleanup_requested(); }
@@ -785,11 +797,11 @@ export component AppWindow inherits Window {
 
                 if root.section == 3 && root.settings-tab == 10 : VerticalLayout {
                     spacing: 8px;
-                    close-to-tray := CheckBox { text: "Сворачивать в трей при закрытии"; checked: root.tray-hide; enabled: !root.tray-saving; }
-                    start-in-tray := CheckBox { text: "Запускать свёрнутым при входе"; checked: root.tray-startup; enabled: !root.tray-saving; }
+                    close-to-tray := CheckBox { text: Locale.text("Сворачивать в трей при закрытии"); checked: root.tray-hide; enabled: !root.tray-saving; }
+                    start-in-tray := CheckBox { text: Locale.text("Запускать свёрнутым при входе"); checked: root.tray-startup; enabled: !root.tray-saving; }
                     Text { text: root.tray-status; color: Colors.mute; wrap: word-wrap; }
                     Action {
-                        label: "Сохранить"; enabled: !root.tray-saving &&
+                        label: Locale.text("Сохранить"); enabled: !root.tray-saving &&
                             (close-to-tray.checked != root.tray-hide || start-in-tray.checked != root.tray-startup);
                         clicked => { root.tray-save(close-to-tray.checked, start-in-tray.checked); }
                     }
@@ -839,6 +851,13 @@ export component AppWindow inherits Window {
                     toggle(value) => { root.update_auto_changed(value); }
                 }
 
+                if root.section == 3 && root.settings-tab == 5 : HorizontalLayout {
+                    spacing: 12px;
+                    Text { text: Locale.text("Язык после перезапуска"); color: Colors.ink; vertical-alignment: center; }
+                    ComboBox { model: [Locale.text("Русский"),"English"]; current-index: Locale.preferred-english ? 1 : 0;
+                        selected => {Locale.set-language(self.current-index==1);} }
+                    Rectangle {horizontal-stretch: 1;}
+                }
                 if root.section == 3 && root.settings-tab == 5 : ThemeSettings {
                     vertical-stretch: 1;
                     current-accent: Colors.accent;
@@ -852,7 +871,7 @@ export component AppWindow inherits Window {
                     spacing: 1px;
                     HorizontalLayout {
                         spacing: 3px;
-                        for tab[index] in ["Защита", "Удаление программ", "Компоненты", "Службы", "Очистка Windows"] : VerticalLayout {
+                        for tab[index] in [Locale.text("Защита"), Locale.text("Удаление программ"), Locale.text("Компоненты"), Locale.text("Службы"), Locale.text("Очистка Windows")] : VerticalLayout {
                             horizontal-stretch: 0;
                             Action {
                                 label: tab; tab-style: true; active: root.settings-tab == index;
@@ -866,11 +885,11 @@ export component AppWindow inherits Window {
                 if root.section == 3 && root.settings-tab < 5 && !root.native-windows : HorizontalLayout {
                     spacing: 3px;
                     Action {
-                        label: "Защита"; tab-style: true; active: root.settings-tab == 0;
+                        label: Locale.text("Защита"); tab-style: true; active: root.settings-tab == 0;
                         clicked => { root.settings_requested(0); }
                     }
                     Action {
-                        label: "Службы"; tab-style: true; active: root.settings-tab == 3;
+                        label: Locale.text("Службы"); tab-style: true; active: root.settings-tab == 3;
                         clicked => { root.settings_requested(3); }
                     }
                     Rectangle { horizontal-stretch: 1; }
@@ -879,30 +898,30 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     spacing: 12px;
                     HorizontalLayout {
-                        Action { label: "Фоновый режим"; enabled: !root.busy; clicked => { root.settings_requested(10); } }
-                        Action { label: "Свои правила очистки"; enabled: !root.busy; clicked => { root.settings_requested(8); } }
+                        Action { label: Locale.text("Фоновый режим"); enabled: !root.busy; clicked => { root.settings_requested(10); } }
+                        Action { label: Locale.text("Свои правила очистки"); enabled: !root.busy; clicked => { root.settings_requested(8); } }
                         if root.native-windows : Action {
-                            label: "Автозапуск";
+                            label: Locale.text("Автозапуск");
                             enabled: !root.busy;
                             clicked => { root.settings_requested(9); root.startup_refresh(); }
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    Text { text: "Защита файлов"; font-size: 17px; font-weight: 650; color: Colors.ink; }
+                    Text { text: Locale.text("Защита файлов"); font-size: 17px; font-weight: 650; color: Colors.ink; }
                     Text {
-                        text: "Исключённые файлы и папки защищены при следующей проверке.";
+                        text: Locale.text("Исключённые файлы и папки защищены при следующей проверке.");
                         color: Colors.mute; wrap: word-wrap;
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        exclude := LineEdit { placeholder-text: "Абсолютный путь"; enabled: !root.busy; }
+                        exclude := LineEdit { placeholder-text: Locale.text("Абсолютный путь"); enabled: !root.busy; }
                         Action {
-                            label: "Добавить исключение";
+                            label: Locale.text("Добавить исключение");
                             enabled: !root.busy && exclude.text != "";
                             clicked => { if root.add_exclusion(exclude.text) { exclude.text = ""; } }
                         }
                     }
-                    if root.exclusions.length == 0 : Text { text: "Пользовательских исключений пока нет."; color: Colors.mute; }
+                    if root.exclusions.length == 0 : Text { text: Locale.text("Пользовательских исключений пока нет."); color: Colors.mute; }
                     ListView {
                         vertical-stretch: 1;
                         for path in root.exclusions : Rectangle {
@@ -914,7 +933,7 @@ export component AppWindow inherits Window {
                                 Text { text: path; horizontal-stretch: 1; color: Colors.ink; vertical-alignment: center; wrap: char-wrap; }
                                 VerticalLayout {
                                     alignment: center;
-                                    Action { label: "Снять исключение"; enabled: !root.busy; clicked => { root.remove_exclusion(path); } }
+                                    Action { label: Locale.text("Снять исключение"); enabled: !root.busy; clicked => { root.remove_exclusion(path); } }
                                 }
                             }
                         }
@@ -1060,11 +1079,11 @@ export component AppWindow inherits Window {
                     HorizontalLayout {
                         spacing: 10px;
                         Text {
-                            text: root.journal-rows.length > 0 ? "Операции очистки и результаты проверки" : "Записей пока нет.";
+                            text: root.journal-rows.length > 0 ? Locale.text("Операции очистки и результаты проверки") : Locale.text("Записей пока нет.");
                             color: Colors.mute; wrap: word-wrap; horizontal-stretch: 1;
                             vertical-alignment: center;
                         }
-                        Action { label: "Открыть корзину"; clicked => { root.trash_requested(); } }
+                        Action { label: Locale.text("Открыть корзину"); clicked => { root.trash_requested(); } }
                     }
                     ListView {
                         vertical-stretch: 1;
@@ -1078,12 +1097,12 @@ export component AppWindow inherits Window {
                                 if row.unresolved : HorizontalLayout {
                                     spacing: 8px;
                                     Action {
-                                        label: "Проверить снова";
+                                        label: Locale.text("Проверить снова");
                                         enabled: !root.busy;
                                         clicked => { root.journal_recheck(row.id); }
                                     }
                                     Action {
-                                        label: "Я проверил";
+                                        label: Locale.text("Я проверил");
                                         enabled: !root.busy;
                                         clicked => { root.journal_acknowledge(row.id); }
                                     }
@@ -1120,8 +1139,8 @@ export component AppWindow inherits Window {
                 padding: 20px;
                 spacing: 14px;
                 Text {
-                    text: root.trash-warning ? "Вы можете потерять свои личные данные. Вы уверены в этом?" :
-                        "Переместить выбранный файл в корзину?";
+                    text: root.trash-warning ? Locale.text("Вы можете потерять свои личные данные. Вы уверены в этом?") :
+                        Locale.text("Переместить выбранный файл в корзину?");
                     color: Colors.ink;
                     font-size: 16px;
                     wrap: word-wrap;
@@ -1130,12 +1149,12 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Action {
-                        label: "Отмена";
+                        label: Locale.text("Отмена");
                         clicked => { personal_popup.close(); root.finish_personal_deletion(false); }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Action {
-                        label: "Переместить в корзину";
+                        label: Locale.text("Переместить в корзину");
                         primary: true;
                         clicked => { personal_popup.close(); root.finish_personal_deletion(true); }
                     }
@@ -1174,17 +1193,17 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     spacing: 8px;
                     Action {
-                        label: "Понятно";
+                        label: Locale.text("Понятно");
                         primary: !root.operation-can-retry && !root.operation-has-leftovers;
                         clicked => { operation_popup.close(); }
                     }
                     if root.operation-has-leftovers : Action {
-                        label: "Посмотреть остатки";
+                        label: Locale.text("Посмотреть остатки");
                         primary: true;
                         clicked => { operation_popup.close(); root.section_requested(10); }
                     }
                     if root.operation-can-retry : Action {
-                        label: "Запросить права администратора";
+                        label: Locale.text("Запросить права администратора");
                         primary: true;
                         enabled: !root.busy;
                         clicked => { root.operation_retry(); operation_popup.close(); }

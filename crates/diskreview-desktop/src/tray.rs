@@ -131,7 +131,9 @@ fn prevent_busy_exit(window: &AppWindow) -> bool {
     if window.get_cancelable() {
         window.invoke_stop_requested();
     } else {
-        window.set_status("Дождитесь завершения текущей операции.".into());
+        window.set_status(
+            diskreview_core::i18n::text("Дождитесь завершения текущей операции.").into(),
+        );
     }
     true
 }
@@ -145,7 +147,7 @@ fn save(old: TraySettings, next: TraySettings) -> Result<TraySettings, String> {
     if let Err(error) = state.set_tray_settings(next) {
         if old.startup != next.startup {
             platform::configure_startup(&exe, old.startup)
-                .map_err(|rollback| format!("Параметры не сохранены. Не удалось восстановить автозапуск. {error}. {rollback}"))?;
+                .map_err(|rollback| diskreview_core::localized_format!("Параметры не сохранены. Не удалось восстановить автозапуск. {error}. {rollback}", error = error, rollback = rollback))?;
         }
         return Err(error.to_string());
     }
@@ -159,15 +161,20 @@ impl Session {
                 Action::Ready => {
                     self.ready = true;
                     self.startup_deadline = None;
-                    window.set_tray_status("Значок доступен в области уведомлений.".into());
+                    window.set_tray_status(
+                        diskreview_core::i18n::text("Значок доступен в области уведомлений.")
+                            .into(),
+                    );
                 }
                 Action::Unavailable => {
                     self.ready = false;
                     self.startup_deadline = None;
                     let _ = window.show();
                     window.set_tray_status(
-                        "Область уведомлений недоступна. Окно можно закрыть обычным способом."
-                            .into(),
+                        diskreview_core::i18n::text(
+                            "Область уведомлений недоступна. Окно можно закрыть обычным способом.",
+                        )
+                        .into(),
                     );
                 }
                 Action::Open => {
@@ -199,9 +206,10 @@ impl Session {
         if let Some(receiver) = &self.save {
             let result = match receiver.try_recv() {
                 Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("Сохранение фонового режима прервалось.".into()))
-                }
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(diskreview_core::i18n::text(
+                    "Сохранение фонового режима прервалось.",
+                )
+                .into())),
                 Err(mpsc::TryRecvError::Empty) => None,
             };
             if let Some(result) = result {
@@ -210,7 +218,7 @@ impl Session {
                 let message = match result {
                     Ok(settings) => {
                         self.settings = settings;
-                        "Фоновый режим обновлён.".into()
+                        diskreview_core::i18n::text("Фоновый режим обновлён.").into()
                     }
                     Err(error) => error,
                 };
@@ -247,7 +255,9 @@ impl Session {
 }
 
 fn startup_error() -> io::Error {
-    io::Error::other("Регистрация запуска при входе недоступна.")
+    io::Error::other(diskreview_core::i18n::text(
+        "Регистрация запуска при входе недоступна.",
+    ))
 }
 
 #[cfg(test)]

@@ -108,6 +108,18 @@ impl Default for TraySettings {
 
 const DATABASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WindowGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub position: Option<(i32, i32)>,
+}
+impl WindowGeometry {
+    pub fn valid(&self) -> bool {
+        (750..=16384).contains(&self.width) && (560..=16384).contains(&self.height)
+    }
+}
+
 pub struct State {
     db: Connection,
     pub(crate) scheduled_operation: bool,
@@ -117,6 +129,27 @@ pub struct State {
 impl State {
     pub fn open() -> Result<Self> {
         Self::open_at(&Self::path()?)
+    }
+
+    pub fn window_geometry(&self) -> Result<Option<WindowGeometry>> {
+        Ok(self
+            .preference("window.geometry")?
+            .and_then(|v| serde_json::from_str::<WindowGeometry>(&v).ok())
+            .filter(WindowGeometry::valid))
+    }
+    pub fn set_window_geometry(&self, g: WindowGeometry) -> Result<()> {
+        if !g.valid() {
+            return Err(crate::i18n::text("Недопустимый размер окна.").into());
+        }
+        self.set_preference("window.geometry", Some(&serde_json::to_string(&g)?))
+    }
+    pub fn read_english() -> Result<bool> {
+        Self::open_read_only()?.map_or(Ok(false), |s| {
+            Ok(s.preference("language")?.as_deref() == Some("en"))
+        })
+    }
+    pub fn set_english(&self, english: bool) -> Result<()> {
+        self.set_preference("language", Some(if english { "en" } else { "ru" }))
     }
 
     pub fn read_saved_exclusions() -> Result<Vec<PathBuf>> {
@@ -150,7 +183,7 @@ impl State {
     }
 
     fn path() -> Result<PathBuf> {
-        let base = BaseDirs::new().ok_or("системный профиль недоступен")?;
+        let base = BaseDirs::new().ok_or(crate::i18n::text("системный профиль недоступен"))?;
         let root = if cfg!(target_os = "windows") {
             base.data_local_dir()
         } else {
@@ -160,7 +193,9 @@ impl State {
     }
 
     pub(crate) fn open_at(path: &Path) -> Result<Self> {
-        let folder = path.parent().ok_or("папка настроек недоступна")?;
+        let folder = path
+            .parent()
+            .ok_or(crate::i18n::text("папка настроек недоступна"))?;
         fs::create_dir_all(folder)?;
         let db = Connection::open(path)?;
         db.busy_timeout(DATABASE_TIMEOUT)?;
@@ -196,7 +231,10 @@ impl State {
         let lock = Connection::open(&self.lock_path)?;
         lock.busy_timeout(DATABASE_TIMEOUT)?;
         lock.execute_batch("BEGIN IMMEDIATE").map_err(|error| {
-            format!("Не удалось заблокировать изменения очистки и исключений. {error}")
+            localized_format!(
+                "Не удалось заблокировать изменения очистки и исключений. {error}",
+                error = error
+            )
         })?;
         Ok(lock)
     }
@@ -205,7 +243,7 @@ impl State {
         let path = candidate
             .path
             .to_str()
-            .ok_or("кодировка пути не поддерживается")?;
+            .ok_or(crate::i18n::text("кодировка пути не поддерживается"))?;
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -215,7 +253,7 @@ impl State {
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
         let rule = if self.scheduled_operation {
-            format!("Расписание · {}", candidate.rule)
+            localized_format!("Расписание · {}", candidate.rule)
         } else {
             candidate.rule.clone()
         };
@@ -224,7 +262,10 @@ impl State {
             [path, &rule],
         )?;
         if changed != 1 {
-            return Err("Для этого пути есть операция, требующая проверки в журнале.".into());
+            return Err(crate::i18n::text(
+                "Для этого пути есть операция, требующая проверки в журнале.",
+            )
+            .into());
         }
         let id = tx.last_insert_rowid();
         tx.commit()?;
@@ -237,7 +278,7 @@ impl State {
             rusqlite::params![id, result.key(), message],
         )?;
         if changed != 1 {
-            return Err("запись операции недоступна".into());
+            return Err(crate::i18n::text("запись операции недоступна").into());
         }
         Ok(())
     }
@@ -302,9 +343,9 @@ impl State {
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .map_err(|_| "Запись журнала не найдена.")?;
+            .map_err(|_| crate::i18n::text("Запись журнала не найдена."))?;
         if status != "pending" && status != "verify" {
-            return Err("Эта запись уже закрыта.".into());
+            return Err(crate::i18n::text("Эта запись уже закрыта.").into());
         }
         let (status, message) = match decision {
             JournalDecision::Acknowledge => ("checked", ACKNOWLEDGED.to_owned()),
@@ -312,13 +353,14 @@ impl State {
                 PathPresence::RegularFile => ("failed", FILE_PRESENT.to_owned()),
                 PathPresence::Missing => ("verify", FILE_MISSING.to_owned()),
                 PathPresence::Other => ("verify", FILE_OTHER.to_owned()),
-                PathPresence::Unreadable(error) => {
-                    ("verify", format!("Не удалось проверить путь: {error}"))
-                }
+                PathPresence::Unreadable(error) => (
+                    "verify",
+                    localized_format!("Не удалось проверить путь: {error}", error = error),
+                ),
             },
         };
         if !self.close_journal(id, status, &message)? {
-            return Err("Эта запись уже закрыта.".into());
+            return Err(crate::i18n::text("Эта запись уже закрыта.").into());
         }
         Ok(message)
     }
@@ -399,17 +441,23 @@ impl State {
             .iter()
             .any(|source| crate::custom_rules::overlap(&source.root, rule.folder()))
         {
-            return Err("Папка пересекается со встроенным источником очистки.".into());
+            return Err(
+                crate::i18n::text("Папка пересекается со встроенным источником очистки.").into(),
+            );
         }
         let mut rules = self.custom_rules()?;
         if rules.len() >= crate::custom_rules::LIMIT {
-            return Err("Достигнут предел количества пользовательских правил.".into());
+            return Err(
+                crate::i18n::text("Достигнут предел количества пользовательских правил.").into(),
+            );
         }
         if rules
             .iter()
             .any(|other| crate::custom_rules::overlap(other.folder(), rule.folder()))
         {
-            return Err("Для этой папки или соседнего уровня уже есть правило.".into());
+            return Err(
+                crate::i18n::text("Для этой папки или соседнего уровня уже есть правило.").into(),
+            );
         }
         rules.push(rule);
         self.set_preference("custom_rules", Some(&serde_json::to_string(&rules)?))
@@ -433,7 +481,10 @@ impl State {
             |value| {
                 let schedule: Schedule = serde_json::from_str(&value)?;
                 if !schedule.valid() {
-                    return Err("сохранённое расписание содержит недопустимое время".into());
+                    return Err(crate::i18n::text(
+                        "сохранённое расписание содержит недопустимое время",
+                    )
+                    .into());
                 }
                 Ok(schedule)
             },
@@ -451,7 +502,7 @@ impl State {
         mut configure: impl FnMut(Schedule) -> std::io::Result<()>,
     ) -> Result<()> {
         if !schedule.valid() {
-            return Err("укажите время в диапазоне 00:00–23:59".into());
+            return Err(crate::i18n::text("укажите время в диапазоне 00:00–23:59").into());
         }
         let _lock = self.cleanup_lock()?;
         let previous = self.read_schedule()?;
@@ -461,8 +512,8 @@ impl State {
             .and_then(|()| self.set_preference("schedule", Some(&serialized)));
         if let Err(error) = update {
             return Err(match configure(previous) {
-                Ok(()) => format!("Расписание не обновлено. Прежняя регистрация восстановлена. {error}").into(),
-                Err(recovery) => format!("Расписание не обновлено. Восстановление регистрации не удалось. {error}. {recovery}").into(),
+                Ok(()) => localized_format!("Расписание не обновлено. Прежняя регистрация восстановлена. {error}", error = error).into(),
+                Err(recovery) => localized_format!("Расписание не обновлено. Восстановление регистрации не удалось. {error}. {recovery}", error = error, recovery = recovery).into(),
             });
         }
         Ok(())
@@ -581,9 +632,13 @@ impl State {
 
     pub fn add_exclusion(&self, path: &Path) -> Result<()> {
         if !crate::platform::valid_path(path) {
-            return Err("укажите абсолютный путь без переходов к родителю".into());
+            return Err(
+                crate::i18n::text("укажите абсолютный путь без переходов к родителю").into(),
+            );
         }
-        let path = path.to_str().ok_or("кодировка пути не поддерживается")?;
+        let path = path
+            .to_str()
+            .ok_or(crate::i18n::text("кодировка пути не поддерживается"))?;
         let _lock = self.cleanup_lock()?;
         self.db
             .execute("INSERT OR IGNORE INTO exclusions VALUES (?1)", [path])?;

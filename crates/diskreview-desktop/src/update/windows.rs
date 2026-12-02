@@ -53,7 +53,9 @@ pub fn prepare(archive: &Path, kind: Package) -> io::Result<PathBuf> {
     match kind {
         Package::Setup => fs::rename(archive, &payload)?,
         Package::Zip => {
-            let tar = tool("tar").ok_or_else(|| io::Error::other("не найден системный tar.exe"))?;
+            let tar = tool("tar").ok_or_else(|| {
+                io::Error::other(diskreview_core::i18n::text("не найден системный tar.exe"))
+            })?;
             let mut child = background(&tar)
                 .arg("-xOf")
                 .arg(archive)
@@ -71,7 +73,9 @@ pub fn prepare(archive: &Path, kind: Package) -> io::Result<PathBuf> {
             }
             let status = child.wait()?;
             if !status.success() || written? > MAX_PACKAGE {
-                return Err(io::Error::other("не удалось извлечь программу из ZIP"));
+                return Err(io::Error::other(diskreview_core::i18n::text(
+                    "не удалось извлечь программу из ZIP",
+                )));
             }
             fs::remove_file(archive)?;
         }
@@ -79,9 +83,9 @@ pub fn prepare(archive: &Path, kind: Package) -> io::Result<PathBuf> {
     let mut magic = [0; 2];
     File::open(&payload)?.read_exact(&mut magic)?;
     if &magic != b"MZ" {
-        return Err(io::Error::other(
+        return Err(io::Error::other(diskreview_core::i18n::text(
             "пакет не содержит исполняемый файл Windows",
-        ));
+        )));
     }
     Ok(payload)
 }
@@ -99,8 +103,11 @@ pub fn verify_publisher(payload: &Path) -> io::Result<()> {
     else {
         return Ok(());
     };
-    let shell = tool(r"WindowsPowerShell\v1.0\powershell")
-        .ok_or_else(|| io::Error::other("Не найден системный PowerShell для проверки подписи."))?;
+    let shell = tool(r"WindowsPowerShell\v1.0\powershell").ok_or_else(|| {
+        io::Error::other(diskreview_core::i18n::text(
+            "Не найден системный PowerShell для проверки подписи.",
+        ))
+    })?;
     let result = background(&shell)
         .args([
             "-NoProfile",
@@ -112,9 +119,9 @@ pub fn verify_publisher(payload: &Path) -> io::Result<()> {
         .output()?;
     if !result.status.success() || !publisher_matches(pin, &String::from_utf8_lossy(&result.stdout))
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(diskreview_core::i18n::text(
             "Подпись обновления недействительна или издатель не совпадает.",
-        ));
+        )));
     }
     Ok(())
 }
@@ -138,8 +145,11 @@ mod tests {
 }
 
 pub fn apply(prepared: Prepared, restart: bool) -> io::Result<()> {
-    let shell = tool(r"WindowsPowerShell\v1.0\powershell")
-        .ok_or_else(|| io::Error::other("не найден системный PowerShell"))?;
+    let shell = tool(r"WindowsPowerShell\v1.0\powershell").ok_or_else(|| {
+        io::Error::other(diskreview_core::i18n::text(
+            "не найден системный PowerShell",
+        ))
+    })?;
     background(&shell)
         .args([
             "-NoProfile",

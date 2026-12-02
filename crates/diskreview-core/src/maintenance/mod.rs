@@ -22,10 +22,10 @@ pub enum Mode {
 impl Mode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Automatic => "Автоматически",
-            Self::Delayed => "Отложенный запуск",
-            Self::Manual => "Вручную",
-            Self::Disabled => "Отключена",
+            Self::Automatic => crate::i18n::text("Автоматически"),
+            Self::Delayed => crate::i18n::text("Отложенный запуск"),
+            Self::Manual => crate::i18n::text("Вручную"),
+            Self::Disabled => crate::i18n::text("Отключена"),
         }
     }
 
@@ -83,15 +83,15 @@ impl Component {
 
     pub fn effect(self) -> &'static str {
         match self {
-            Self::OneDrive => {
-                "Синхронизация на этом компьютере прекратится. Дождитесь синхронизации и скачайте нужные офлайн-файлы."
-            }
-            Self::Cortana => {
-                "Удаляется пакет текущего пользователя, если Windows разрешает удаление."
-            }
-            Self::Solitaire => {
-                "Удаляется пакет текущего пользователя. Локальные настройки игры могут быть потеряны."
-            }
+            Self::OneDrive => crate::i18n::text(
+                "Синхронизация на этом компьютере прекратится. Дождитесь синхронизации и скачайте нужные офлайн-файлы.",
+            ),
+            Self::Cortana => crate::i18n::text(
+                "Удаляется пакет текущего пользователя, если Windows разрешает удаление.",
+            ),
+            Self::Solitaire => crate::i18n::text(
+                "Удаляется пакет текущего пользователя. Локальные настройки игры могут быть потеряны.",
+            ),
         }
     }
 }
@@ -133,12 +133,12 @@ impl From<String> for Failure {
 impl Component {
     pub fn admin_effect(self) -> Option<&'static str> {
         match self {
-            Self::OneDrive => Some(
+            Self::OneDrive => Some(crate::i18n::text(
                 "Если OneDrive установлен на весь компьютер, удаление затронет всех пользователей. Папка OneDrive и её файлы сохранятся.",
-            ),
-            Self::Cortana => {
-                Some("PowerShell повторит удаление Cortana для исходной учётной записи Windows.")
-            }
+            )),
+            Self::Cortana => Some(crate::i18n::text(
+                "PowerShell повторит удаление Cortana для исходной учётной записи Windows.",
+            )),
             Self::Solitaire => None,
         }
     }
@@ -190,7 +190,9 @@ pub fn perform_with_review(
     #[cfg(target_os = "linux")]
     {
         let _ = (action, stop, progress);
-        Err(Failure::from("Это действие доступно в Windows.".to_owned()))
+        Err(Failure::from(
+            crate::i18n::text("Это действие доступно в Windows.").to_owned(),
+        ))
     }
 }
 
@@ -202,7 +204,7 @@ pub fn open_leftover_folder(path: &std::path::Path) -> std::io::Result<()> {
         let _ = path;
         Err(std::io::Error::new(
             std::io::ErrorKind::Unsupported,
-            "Доступно в Windows.",
+            crate::i18n::text("Доступно в Windows."),
         ))
     }
 }
@@ -226,7 +228,7 @@ impl ServiceBackup {
             {
                 Ok(Self { before, applied })
             }
-            _ => Err("Сохранённый исходный режим повреждён.".into()),
+            _ => Err(crate::i18n::text("Сохранённый исходный режим повреждён.").into()),
         }
     }
 
@@ -253,12 +255,17 @@ fn edit_service(
     mut write: impl FnMut(Mode) -> Result<(), String>,
 ) -> Result<Mode, String> {
     let key = format!("service.{}", service.key());
-    let current = read()?.ok_or("Служба отсутствует или тип запуска недоступен.")?;
+    let current = read()?.ok_or(crate::i18n::text(
+        "Служба отсутствует или тип запуска недоступен.",
+    ))?;
     let backup = ServiceBackup::read(state, service)?;
     let target = if restore {
-        let backup = backup.ok_or("Исходный режим не записан.")?;
+        let backup = backup.ok_or(crate::i18n::text("Исходный режим не записан."))?;
         if !backup.restore_from(current) {
-            return Err("Режим службы изменён вне DiskReview. Восстановление остановлено.".into());
+            return Err(crate::i18n::text(
+                "Режим службы изменён вне DiskReview. Восстановление остановлено.",
+            )
+            .into());
         }
         backup.before
     } else {
@@ -267,10 +274,10 @@ fn edit_service(
             return Ok(current);
         }
         if current == Mode::Disabled {
-            return Err("Служба уже отключена вне этого действия.".into());
+            return Err(crate::i18n::text("Служба уже отключена вне этого действия.").into());
         }
         if backup.is_some_and(|backup| backup.before != current || backup.applied != applied) {
-            return Err("Режим службы изменён вне DiskReview.".into());
+            return Err(crate::i18n::text("Режим службы изменён вне DiskReview.").into());
         }
         let previous = format!("{}:{}", current.arg(), applied.arg());
         state
@@ -280,12 +287,12 @@ fn edit_service(
     };
     if current != target {
         if read()? != Some(current) {
-            return Err("Режим службы изменился. Обновите сведения.".into());
+            return Err(crate::i18n::text("Режим службы изменился. Обновите сведения.").into());
         }
         write(target)?;
     }
     if read()? != Some(target) {
-        return Err("Windows не подтвердила выбранный режим.".into());
+        return Err(crate::i18n::text("Windows не подтвердила выбранный режим.").into());
     }
     if restore {
         state

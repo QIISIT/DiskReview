@@ -173,7 +173,10 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             window.set_retry_msi(retry);
             show_appearance(window, appearance);
         }
-        Err(error) => window.set_status(format!("Настройки недоступны: {error}").into()),
+        Err(error) => window.set_status(
+            diskreview_core::localized_format!("Настройки недоступны: {error}", error = error)
+                .into(),
+        ),
     }
     window.set_os_name(
         if cfg!(target_os = "windows") {
@@ -186,7 +189,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     window.set_profile_index(if cfg!(target_os = "windows") { 0 } else { 1 });
     controller.refresh_exclusions(window);
     window.set_service_scenarios(model(
-        std::iter::once("Все службы")
+        std::iter::once(diskreview_core::i18n::text("Все службы"))
             .chain(Scenario::ALL.iter().map(|scenario| scenario.label()))
             .map(SharedString::from),
     ));
@@ -228,7 +231,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         let result = controller
             .state
             .as_ref()
-            .ok_or_else(|| "Профиль недоступен.".to_owned())
+            .ok_or_else(|| diskreview_core::i18n::text("Профиль недоступен.").to_owned())
             .and_then(|state| {
                 CustomRule::new(PathBuf::from(folder.as_str().trim()), masks.as_str())
                     .map_err(|error| error.to_string())
@@ -242,7 +245,8 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             Ok(()) => {
                 refresh_custom_rules(&window, controller.state.as_ref());
                 window.set_custom_rule_status(
-                    "Правило сохранено. Запустите глубокую проверку.".into(),
+                    diskreview_core::i18n::text("Правило сохранено. Запустите глубокую проверку.")
+                        .into(),
                 );
                 true
             }
@@ -266,7 +270,10 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             Ok(()) => {
                 refresh_custom_rules(&window, Some(state));
                 window.set_custom_rule_status(
-                    "Правило удалено. Найденные ранее файлы по нему не будут перемещены.".into(),
+                    diskreview_core::i18n::text(
+                        "Правило удалено. Найденные ранее файлы по нему не будут перемещены.",
+                    )
+                    .into(),
                 );
             }
             Err(error) => window.set_custom_rule_status(error.to_string().into()),
@@ -295,7 +302,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     window.on_stop_requested(move || {
         if let (Some(window), Some(job)) = (weak.upgrade(), app.borrow().job.as_ref()) {
             job.stop.store(true, Ordering::Relaxed);
-            window.set_status("Останавливаем операцию…".into());
+            window.set_status(diskreview_core::i18n::text("Останавливаем операцию…").into());
         }
     });
 
@@ -307,7 +314,10 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             if let Some(state) = &app.borrow().state
                 && let Err(error) = state.set_light(light)
             {
-                window.set_status(format!("Тема не сохранена: {error}").into());
+                window.set_status(
+                    diskreview_core::localized_format!("Тема не сохранена: {error}", error = error)
+                        .into(),
+                );
             }
         }
     });
@@ -384,7 +394,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 {
                     controller.launch(
                         &window,
-                        "Загружаем последний отчёт…",
+                        diskreview_core::i18n::text("Загружаем последний отчёт…"),
                         |_, _| Event::InstallLoaded(install::latest(), install::backups()),
                     );
                     window.set_cancelable(false);
@@ -394,11 +404,12 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                     controller.clear_editor(&window);
                     controller.launch(
                         &window,
-                        "Загружаем копии реестра…",
+                        diskreview_core::i18n::text("Загружаем копии реестра…"),
                         |_, _| {
                             Event::EditorBackups(
                                 editor::backups(),
-                                "Введите путь раздела и запрос.".into(),
+                                diskreview_core::i18n::text("Введите путь раздела и запрос.")
+                                    .into(),
                             )
                         },
                     );
@@ -407,9 +418,11 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 #[cfg(windows)]
                 12 if controller.job.is_none() => {
                     controller.clear_snapshot_diff(&window);
-                    controller.launch(&window, "Загружаем снимки…", |_, _| {
-                        Event::SnapshotsListed(snapshots::list(), None)
-                    });
+                    controller.launch(
+                        &window,
+                        diskreview_core::i18n::text("Загружаем снимки…"),
+                        |_, _| Event::SnapshotsListed(snapshots::list(), None),
+                    );
                     window.set_cancelable(false);
                 }
                 _ => {}
@@ -466,7 +479,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             window.set_servicing_rows(Default::default());
             c.launch(
                 &window,
-                "Оцениваем размеры…",
+                diskreview_core::i18n::text("Оцениваем размеры…"),
                 |stop, send| {
                     Event::ServicingScan(
                         maintenance::update_leftovers::scan(&stop, |name| {
@@ -494,7 +507,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             let source = e.source;
             c.launch(
                 &window,
-                "Запускаем средство обслуживания Windows…",
+                diskreview_core::i18n::text("Запускаем средство обслуживания Windows…"),
                 move |_, _| Event::ServicingDone(maintenance::update_leftovers::apply(source)),
             );
             window.set_cancelable(false);
@@ -550,7 +563,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             if ctrl.job.is_none() && window.get_native_windows() && window.get_section() == 9 {
                 ctrl.launch(
                     &window,
-                    "Проверяем записи запуска и удаления…",
+                    diskreview_core::i18n::text("Проверяем записи запуска и удаления…"),
                     |_, _| Event::RegistryScanned(registry_cleanup::scan()),
                 );
                 window.set_cancelable(false);
@@ -607,6 +620,24 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             let mut controller = app.borrow_mut();
             controller.page = controller.page.saturating_add_signed(direction as isize);
             controller.refresh_results(&window);
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_result_step(move |fallback, delta| {
+        use slint::Model;
+        let Some(w) = weak.upgrade() else { return };
+        let rows = w.get_results();
+        let current = w.get_detail_id();
+        let i = rows
+            .iter()
+            .position(|r| r.id == current)
+            .or_else(|| rows.iter().position(|r| r.id == fallback));
+        if let Some(i) = i.and_then(|i| i.checked_add_signed(delta as isize))
+            && let Some(row) = rows.row_data(i)
+        {
+            w.set_keyboard_row(row.id);
+            w.invoke_row_selected(row.id);
         }
     });
 
@@ -692,7 +723,13 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             if let Some(row) = ctrl.selected_row()
                 && let Err(error) = inventory::open_location(&row.path)
             {
-                window.set_status(format!("Расположение недоступно: {error}").into());
+                window.set_status(
+                    diskreview_core::localized_format!(
+                        "Расположение недоступно: {error}",
+                        error = error
+                    )
+                    .into(),
+                );
             }
         }
     });
@@ -717,7 +754,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             {
                 ctrl.launch(
                     &window,
-                    "Переносим файл в корзину…",
+                    diskreview_core::i18n::text("Переносим файл в корзину…"),
                     move |stop, _| Event::Cleaned(operations::trash_personal_file(&file, stop)),
                 );
             }
@@ -737,7 +774,10 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         if let Some(window) = weak.upgrade()
             && let Err(error) = operations::open_trash()
         {
-            window.set_status(format!("Корзина недоступна: {error}").into());
+            window.set_status(
+                diskreview_core::localized_format!("Корзина недоступна: {error}", error = error)
+                    .into(),
+            );
         }
     });
 
@@ -808,7 +848,7 @@ fn bind_privacy(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         controller.reset_privacy(&window);
         controller.launch(
             &window,
-            "Проверяем выбранные следы…",
+            diskreview_core::i18n::text("Проверяем выбранные следы…"),
             move |stop, _| Event::PrivacyScanned(privacy::scan(&selected, stop)),
         );
     });
@@ -827,13 +867,15 @@ fn bind_privacy(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         controller.reset_privacy(&window);
         controller.launch(
             &window,
-            "Повторно проверяем и переносим следы…",
+            diskreview_core::i18n::text("Повторно проверяем и переносим следы…"),
             move |stop, _| {
                 Event::PrivacyApplied(privacy::clean(plan, stop).map(|report| {
                     (
-                        format!(
+                        diskreview_core::localized_format!(
                             "В корзине: {}. Очищено параметров реестра: {}. Пропущено: {}.",
-                            report.moved, report.registry_values, report.skipped
+                            report.moved,
+                            report.registry_values,
+                            report.skipped
                         ),
                         report.notes,
                     )
@@ -858,11 +900,14 @@ fn bind_privacy(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         controller.reset_privacy(&window);
         controller.launch(
             &window,
-            "Восстанавливаем параметры из копии…",
+            diskreview_core::i18n::text("Восстанавливаем параметры из копии…"),
             move |_, _| {
                 Event::PrivacyApplied(privacy::restore(&path).map(|count| {
                     (
-                        format!("Восстановлено параметров реестра: {count}."),
+                        diskreview_core::localized_format!(
+                            "Восстановлено параметров реестра: {count}.",
+                            count = count
+                        ),
                         Vec::new(),
                     )
                 }))
@@ -894,11 +939,11 @@ fn bind_snapshots(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         let branches = branches.to_string();
         controller.launch(
             &window,
-            "Читаем выбранные разделы…",
+            diskreview_core::i18n::text("Читаем выбранные разделы…"),
             move |stop, _| {
                 let result = snapshots::capture(&branches, stop);
                 let message = match result {
-                    Ok(_) => "Снимок сохранён.".into(),
+                    Ok(_) => diskreview_core::i18n::text("Снимок сохранён.").into(),
                     Err(error) => error,
                 };
                 Event::SnapshotsListed(snapshots::list(), Some(message))
@@ -923,7 +968,7 @@ fn bind_snapshots(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         controller.clear_snapshot_diff(&window);
         controller.launch(
             &window,
-            "Сравниваем снимки…",
+            diskreview_core::i18n::text("Сравниваем снимки…"),
             move |_, _| Event::SnapshotsCompared(snapshots::compare(&older, &newer)),
         );
         window.set_cancelable(false);
@@ -945,12 +990,12 @@ fn bind_snapshots(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         }
         controller.launch(
             &window,
-            "Сохраняем экспорт…",
+            diskreview_core::i18n::text("Сохраняем экспорт…"),
             move |_, _| {
                 let result = match (saved, diff) {
                     (Some(saved), _) => snapshots::export_snapshot(&saved, &path),
                     (None, Some(diff)) => snapshots::export_difference(&diff, &path),
-                    _ => Err("Выберите данные для экспорта.".into()),
+                    _ => Err(diskreview_core::i18n::text("Выберите данные для экспорта.").into()),
                 };
                 Event::SnapshotExported(result)
             },
@@ -974,7 +1019,7 @@ fn bind_editor(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         let query = query.to_string();
         controller.launch(
             &window,
-            "Ищем параметры в выбранном разделе…",
+            diskreview_core::i18n::text("Ищем параметры в выбранном разделе…"),
             move |stop, _| Event::EditorSearched(editor::search(&branch, &query, stop)),
         );
     });
@@ -993,10 +1038,10 @@ fn bind_editor(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         let input = input.to_string();
         controller.launch(
             &window,
-            "Сохраняем копию и изменение…",
+            diskreview_core::i18n::text("Сохраняем копию и изменение…"),
             move |_, _| {
                 let message = editor::write(&entry, &input)
-                    .map(|()| "Значение изменено.".to_owned())
+                    .map(|()| diskreview_core::i18n::text("Значение изменено.").to_owned())
                     .unwrap_or_else(|error| error);
                 Event::EditorBackups(editor::backups(), message)
             },
@@ -1017,10 +1062,12 @@ fn bind_editor(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         controller.clear_editor(&window);
         controller.launch(
             &window,
-            "Восстанавливаем прежнее значение…",
+            diskreview_core::i18n::text("Восстанавливаем прежнее значение…"),
             move |_, _| {
                 let message = editor::undo(&backup)
-                    .map(|()| "Прежнее значение восстановлено.".to_owned())
+                    .map(|()| {
+                        diskreview_core::i18n::text("Прежнее значение восстановлено.").to_owned()
+                    })
                     .unwrap_or_else(|error| error);
                 Event::EditorBackups(editor::backups(), message)
             },
@@ -1048,7 +1095,7 @@ fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         let branch = branch.to_string();
         controller.launch(
             &window,
-            "Создаём исходный снимок установки…",
+            diskreview_core::i18n::text("Создаём исходный снимок установки…"),
             move |stop, _| Event::InstallStarted(install::start(&folder, &branch, dedicated, stop)),
         );
     });
@@ -1065,7 +1112,7 @@ fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         };
         controller.launch(
             &window,
-            "Сравниваем файлы и параметры…",
+            diskreview_core::i18n::text("Сравниваем файлы и параметры…"),
             move |stop, _| Event::InstallFinished(install::finish(&watch, stop)),
         );
     });
@@ -1077,7 +1124,7 @@ fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         if controller.job.is_none() && window.get_section() == 14 {
             controller.install_watch = None;
             window.set_install_watching(false);
-            window.set_install_status("Наблюдение отменено.".into());
+            window.set_install_status(diskreview_core::i18n::text("Наблюдение отменено.").into());
             controller.render_install(&window);
         }
     });
@@ -1105,7 +1152,7 @@ fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         };
         controller.launch(
             &window,
-            "Повторно проверяем выбранный объект…",
+            diskreview_core::i18n::text("Повторно проверяем выбранный объект…"),
             move |stop, _| {
                 Event::InstallApplied(
                     install::clean(review, stop),
@@ -1131,7 +1178,7 @@ fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         };
         controller.launch(
             &window,
-            "Восстанавливаем параметр реестра…",
+            diskreview_core::i18n::text("Восстанавливаем параметр реестра…"),
             move |_, _| Event::InstallApplied(install::restore(&backup), install::backups(), None),
         );
         window.set_cancelable(false);
@@ -1150,10 +1197,13 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         let path = PathBuf::from(path.trim());
         controller.launch(
             &window,
-            "Измеряем размеры папок…",
+            diskreview_core::i18n::text("Измеряем размеры папок…"),
             move |stop, send| {
                 Event::MapScanned(space::read(&path, stop, |count| {
-                    let _ = send.try_send(Event::Progress(format!("Проверено записей: {count}.")));
+                    let _ = send.try_send(Event::Progress(diskreview_core::localized_format!(
+                        "Проверено записей: {count}.",
+                        count = count
+                    )));
                 }))
             },
         );
@@ -1236,7 +1286,13 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             && let Some(node) = tree.node(controller.map_selected.unwrap_or(controller.map_folder))
             && let Err(error) = inventory::open_location(&node.path)
         {
-            window.set_map_note(format!("Расположение недоступно. {error}").into());
+            window.set_map_note(
+                diskreview_core::localized_format!(
+                    "Расположение недоступно. {error}",
+                    error = error
+                )
+                .into(),
+            );
         }
     });
 
@@ -1254,7 +1310,7 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         let id = controller.map_selected.unwrap_or(controller.map_folder);
         controller.launch(
             &window,
-            "Подготавливаем выбранные файлы к проверке…",
+            diskreview_core::i18n::text("Подготавливаем выбранные файлы к проверке…"),
             move |stop, _| Event::MapReviewed(space::review(&tree, id, stop)),
         );
     });
@@ -1269,7 +1325,10 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         }
         controller.map_review = None;
         controller.map_selected = None;
-        window.set_map_note("Размеры на карте соответствуют последнему сканированию.".into());
+        window.set_map_note(
+            diskreview_core::i18n::text("Размеры на карте соответствуют последнему сканированию.")
+                .into(),
+        );
         controller.render_map(&window);
     });
 
@@ -1295,7 +1354,7 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         controller.render_map(&window);
         controller.launch(
             &window,
-            "Перепроверяем файл перед переносом…",
+            diskreview_core::i18n::text("Перепроверяем файл перед переносом…"),
             move |stop, _| Event::MapCleaned(file.clean(stop)),
         );
     });
@@ -1328,7 +1387,13 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             if let Some(path) = ctrl.inventory_path(window.get_section())
                 && let Err(error) = inventory::open_location(path)
             {
-                window.set_status(format!("Расположение недоступно: {error}").into());
+                window.set_status(
+                    diskreview_core::localized_format!(
+                        "Расположение недоступно: {error}",
+                        error = error
+                    )
+                    .into(),
+                );
             }
         }
     });
@@ -1346,7 +1411,10 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             .and_then(|report| report.entries.get(id))
             && let Err(error) = maintenance::open_leftover_folder(path)
         {
-            window.set_status(format!("Папка недоступна: {error}").into());
+            window.set_status(
+                diskreview_core::localized_format!("Папка недоступна: {error}", error = error)
+                    .into(),
+            );
         }
     });
 
@@ -1362,10 +1430,10 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             if let Some((name, product)) = selected {
                 let retry = window.get_retry_msi();
                 let detail = if retry {
-                    "При подтверждённой блокировке приложение получит запрос закрытия. Сохраните документы. После закрытия возможен один повтор."
-                } else { "Удаление выполнит Windows Installer. Дополнительный повтор выключен." };
+                    diskreview_core::i18n::text("При подтверждённой блокировке приложение получит запрос закрытия. Сохраните документы. После закрытия возможен один повтор.")
+                } else { diskreview_core::i18n::text("Удаление выполнит Windows Installer. Дополнительный повтор выключен.") };
                 ctrl.confirm(&window, Action::Uninstall { product, retry },
-                    format!("Удалить {name} через MSI?"), detail, "Запустить удаление");
+                    diskreview_core::localized_format!("Удалить {name} через MSI?", name = name), detail, diskreview_core::i18n::text("Запустить удаление"));
             }
         }
     });
@@ -1384,9 +1452,9 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             }
             window.set_status(
                 if saved {
-                    "Параметр MSI сохранён."
+                    diskreview_core::i18n::text("Параметр MSI сохранён.")
                 } else {
-                    "Параметр MSI не сохранён."
+                    diskreview_core::i18n::text("Параметр MSI не сохранён.")
                 }
                 .into(),
             );
@@ -1455,14 +1523,16 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
                 recommendation.target.label()
             );
             let mut detail = recommendation.detail();
-            detail.push_str("\nРежим действует при следующем запуске службы.");
+            detail.push_str(diskreview_core::i18n::text(
+                "\nРежим действует при следующем запуске службы.",
+            ));
             if let Some(warning) = list.management_warning {
                 detail.push_str("\n");
                 detail.push_str(warning);
             }
             let label = match recommendation.target {
-                Mode::Manual => "Подтвердить ручной запуск",
-                _ => "Подтвердить отключение",
+                Mode::Manual => diskreview_core::i18n::text("Подтвердить ручной запуск"),
+                _ => diskreview_core::i18n::text("Подтвердить отключение"),
             };
             ctrl.confirm(
                 &window,
@@ -1488,9 +1558,9 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
                     component,
                     elevated: false,
                 },
-                format!("Удалить {}?", component.label()),
+                diskreview_core::localized_format!("Удалить {}?", component.label()),
                 component.effect(),
-                "Подтвердить удаление",
+                diskreview_core::i18n::text("Подтвердить удаление"),
             );
         }
     });
@@ -1559,15 +1629,22 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
 impl Controller {
     fn save_appearance(&self, window: &AppWindow, appearance: Appearance) -> bool {
         let Some(state) = &self.state else {
-            window.set_status("Хранилище оформления недоступно.".into());
+            window
+                .set_status(diskreview_core::i18n::text("Хранилище оформления недоступно.").into());
             return false;
         };
         if let Err(error) = state.set_appearance(appearance) {
-            window.set_status(format!("Оформление не сохранено. {error}").into());
+            window.set_status(
+                diskreview_core::localized_format!(
+                    "Оформление не сохранено. {error}",
+                    error = error
+                )
+                .into(),
+            );
             return false;
         }
         show_appearance(window, appearance);
-        window.set_status("Оформление сохранено.".into());
+        window.set_status(diskreview_core::i18n::text("Оформление сохранено.").into());
         true
     }
 
@@ -1580,7 +1657,13 @@ impl Controller {
             Some(state) => match state.exclusions() {
                 Ok(exclusions) => exclusions,
                 Err(error) => {
-                    window.set_status(format!("Не удалось прочитать исключения: {error}").into());
+                    window.set_status(
+                        diskreview_core::localized_format!(
+                            "Не удалось прочитать исключения: {error}",
+                            error = error
+                        )
+                        .into(),
+                    );
                     return;
                 }
             },
@@ -1590,7 +1673,13 @@ impl Controller {
             (Some(state), Depth::Deep) => match state.custom_rules() {
                 Ok(rules) => rules,
                 Err(error) => {
-                    window.set_status(format!("Не удалось прочитать свои правила: {error}").into());
+                    window.set_status(
+                        diskreview_core::localized_format!(
+                            "Не удалось прочитать свои правила: {error}",
+                            error = error
+                        )
+                        .into(),
+                    );
                     return;
                 }
             },
@@ -1600,7 +1689,7 @@ impl Controller {
         self.refresh_exclusions(window);
         self.launch(
             window,
-            "Ищем файлы для очистки…",
+            diskreview_core::i18n::text("Ищем файлы для очистки…"),
             move |stop, send| {
                 let report = scan::cleanup_scan_with_rules(
                     depth,
@@ -1608,8 +1697,10 @@ impl Controller {
                     &custom,
                     stop,
                     |source, entries| {
-                        let _ = send.try_send(Event::Progress(format!(
-                            "Проверяем {source} · записей: {entries}"
+                        let _ = send.try_send(Event::Progress(diskreview_core::localized_format!(
+                            "Проверяем {source} · записей: {entries}",
+                            source = source,
+                            entries = entries
                         )));
                     },
                 );
@@ -1629,7 +1720,7 @@ impl Controller {
         self.clear_confirmation(window);
         self.launch(
             window,
-            "Обновляем сведения…",
+            diskreview_core::i18n::text("Обновляем сведения…"),
             move |stop, send| {
                 Event::InventoryUpdated(inventory::read(stop, |message| {
                     let _ = send.try_send(Event::Progress(message.into()));
@@ -1643,7 +1734,9 @@ impl Controller {
         self.privacy_plan = None;
         window.set_privacy_rows(ModelRc::default());
         window.set_privacy_notes(ModelRc::default());
-        window.set_privacy_status("Выберите категории для проверки.".into());
+        window.set_privacy_status(
+            diskreview_core::i18n::text("Выберите категории для проверки.").into(),
+        );
     }
 
     #[cfg(windows)]
@@ -1663,7 +1756,11 @@ impl Controller {
                 self.privacy_backups.clear();
                 window.set_privacy_backups(ModelRc::default());
                 window.set_privacy_status(
-                    format!("Не удалось прочитать список копий. {error}").into(),
+                    diskreview_core::localized_format!(
+                        "Не удалось прочитать список копий. {error}",
+                        error = error
+                    )
+                    .into(),
                 );
             }
         }
@@ -1710,7 +1807,10 @@ impl Controller {
         self.install_backups = match backups {
             Ok(backups) => backups,
             Err(error) => {
-                status.push_str(&format!(" Не удалось загрузить копии. {error}"));
+                status.push_str(&diskreview_core::localized_format!(
+                    " Не удалось загрузить копии. {error}",
+                    error = error
+                ));
                 Vec::new()
             }
         };
@@ -1741,14 +1841,15 @@ impl Controller {
         }
         self.launch(
             window,
-            "Выполняем операцию с реестром…",
+            diskreview_core::i18n::text("Выполняем операцию с реестром…"),
             move |_, _| {
                 let result = if let Some(path) = backup {
                     registry_cleanup::restore(&path).map(|result| {
                         registry_summary(
-                            format!(
+                            diskreview_core::localized_format!(
                                 "Восстановлено: {} · пропущено: {}",
-                                result.restored, result.skipped
+                                result.restored,
+                                result.skipped
                             ),
                             result.notes,
                         )
@@ -1756,9 +1857,10 @@ impl Controller {
                 } else {
                     registry_cleanup::clean(&selected).map(|result| {
                         registry_summary(
-                            format!(
+                            diskreview_core::localized_format!(
                                 "Удалено: {} · пропущено: {}",
-                                result.removed, result.skipped
+                                result.removed,
+                                result.skipped
                             ),
                             result.notes,
                         )
@@ -1777,15 +1879,21 @@ impl Controller {
             Ok(entries) => {
                 self.registry_entries = entries;
                 if self.registry_entries.is_empty() {
-                    "Устаревшие записи в проверенных категориях не найдены.".to_owned()
+                    diskreview_core::i18n::text(
+                        "Устаревшие записи в проверенных категориях не найдены.",
+                    )
+                    .to_owned()
                 } else {
-                    format!(
+                    diskreview_core::localized_format!(
                         "Записей к проверке: {}. Отметьте нужные позиции.",
                         self.registry_entries.len()
                     )
                 }
             }
-            Err(error) => format!("Реестр не удалось прочитать. {error}"),
+            Err(error) => diskreview_core::localized_format!(
+                "Реестр не удалось прочитать. {error}",
+                error = error
+            ),
         };
         window.set_registry_message(message.into());
         self.refresh_registry(window);
@@ -1841,11 +1949,13 @@ impl Controller {
             return;
         }
         self.clear_confirmation(window);
-        self.launch(window, "Читаем список служб…", |_, _| {
-            Event::Services(maintenance::services())
-        });
+        self.launch(
+            window,
+            diskreview_core::i18n::text("Читаем список служб…"),
+            |_, _| Event::Services(maintenance::services()),
+        );
         if self.job.is_some() {
-            window.set_service_message("Читаем список служб…".into());
+            window.set_service_message(diskreview_core::i18n::text("Читаем список служб…").into());
         }
     }
 
@@ -1870,7 +1980,13 @@ impl Controller {
                 true
             }
             Err(error) => {
-                Self::show_trash_error(window, format!("Файл остался на месте. {error}"));
+                Self::show_trash_error(
+                    window,
+                    diskreview_core::localized_format!(
+                        "Файл остался на месте. {error}",
+                        error = error
+                    ),
+                );
                 false
             }
         }
@@ -1897,11 +2013,13 @@ impl Controller {
         window.set_cleanup_message("".into());
         self.launch(
             window,
-            "Перепроверяем выбранные файлы…",
+            diskreview_core::i18n::text("Перепроверяем выбранные файлы…"),
             move |stop, send| {
                 Event::Cleaned(operations::clean(&plan, stop, |index, total| {
-                    let _ = send.try_send(Event::Progress(format!(
-                        "Переносим в корзину · {index} / {total}"
+                    let _ = send.try_send(Event::Progress(diskreview_core::localized_format!(
+                        "Переносим в корзину · {index} / {total}",
+                        index = index,
+                        total = total
                     )));
                 }))
             },
@@ -1914,7 +2032,7 @@ impl Controller {
             window.set_cleanup_message(message.into());
         } else {
             window.set_operation_has_leftovers(false);
-            window.set_operation_title("Перенос в корзину".into());
+            window.set_operation_title(diskreview_core::i18n::text("Перенос в корзину").into());
             window.set_operation_message(message.into());
             window.set_operation_can_retry(false);
             window.invoke_show_operation_result();
@@ -1927,16 +2045,20 @@ impl Controller {
         }
         self.launch(
             window,
-            "Ожидаем результат Windows…",
+            diskreview_core::i18n::text("Ожидаем результат Windows…"),
             move |stop, send| {
                 let refresh =
                     matches!(&action, Action::Uninstall { .. } | Action::Component { .. });
                 let title = match &action {
-                    Action::Component { component, .. } => {
-                        Some(format!("Удаление {}", component.label()))
+                    Action::Component { component, .. } => Some(
+                        diskreview_core::localized_format!("Удаление {}", component.label()),
+                    ),
+                    Action::Uninstall { .. } => {
+                        Some(diskreview_core::i18n::text("Удаление программы").into())
                     }
-                    Action::Uninstall { .. } => Some("Удаление программы".into()),
-                    Action::Service { .. } => Some("Изменение службы".into()),
+                    Action::Service { .. } => {
+                        Some(diskreview_core::i18n::text("Изменение службы").into())
+                    }
                     _ => None,
                 };
                 let result = maintenance::perform_with_review(action, stop, |message| {
@@ -2011,7 +2133,13 @@ impl Controller {
                 let _ = send.send(event);
             })
         {
-            window.set_status(format!("Не удалось запустить операцию: {error}").into());
+            window.set_status(
+                diskreview_core::localized_format!(
+                    "Не удалось запустить операцию: {error}",
+                    error = error
+                )
+                .into(),
+            );
             return;
         }
         self.job = Some(Job { stop, events });
@@ -2046,7 +2174,7 @@ impl Controller {
                 raise_window(window);
                 self.launch(
                     window,
-                    "Открываем сохранённый план…",
+                    diskreview_core::i18n::text("Открываем сохранённый план…"),
                     move |stop, _| {
                         let saved =
                             State::open().and_then(|s| Ok((s.ready_plan(id)?, s.exclusions()?)));
@@ -2078,7 +2206,7 @@ impl Controller {
                 } else {
                     window.set_section(1);
                     window.set_status(
-                        "Открыт текущий выбор. Для нового результата запустите быструю очистку."
+                        diskreview_core::i18n::text("Открыт текущий выбор. Для нового результата запустите быструю очистку.")
                             .into(),
                     );
                 }
@@ -2098,7 +2226,10 @@ impl Controller {
                     self.job = None;
                     window.set_busy(false);
                     window.set_status(
-                        "Сохранённый план больше недоступен. Запустите проверку повторно.".into(),
+                        diskreview_core::i18n::text(
+                            "Сохранённый план больше недоступен. Запустите проверку повторно.",
+                        )
+                        .into(),
                     );
                     return;
                 }
@@ -2126,25 +2257,30 @@ impl Controller {
                         self.accept_registry(window, registry);
                     }
                     let mode = if depth == Depth::Quick {
-                        "Быстрая очистка"
+                        diskreview_core::i18n::text("Быстрая очистка")
                     } else {
-                        "Глубокая очистка"
+                        diskreview_core::i18n::text("Глубокая очистка")
                     };
                     window.set_status(
-                        format!(
+                        diskreview_core::localized_format!(
                             "{mode} · {} · источников: {sources}{}",
                             if partial {
                                 "Проверка остановлена".into()
                             } else if count == 0 {
                                 "Нет файлов, доступных для переноса".into()
                             } else {
-                                format!("Готово к переносу: {count}")
+                                diskreview_core::localized_format!(
+                                    "Готово к переносу: {count}",
+                                    count = count
+                                )
                             },
                             if attention {
                                 " · подробности в журнале"
                             } else {
                                 ""
                             },
+                            mode = mode,
+                            sources = sources
                         )
                         .into(),
                     );
@@ -2179,15 +2315,22 @@ impl Controller {
                                     plan.notes.iter().map(|note| note.as_str().into()),
                                 ));
                                 self.privacy_plan = (count > 0).then_some(plan);
-                                format!("Записей в плане: {count}.")
+                                diskreview_core::localized_format!(
+                                    "Записей в плане: {count}.",
+                                    count = count
+                                )
                             }
-                            Ok(_) => "Проверка остановлена.".to_owned(),
+                            Ok(_) => {
+                                diskreview_core::i18n::text("Проверка остановлена.").to_owned()
+                            }
                             Err(error) => error,
                         };
                         window.set_privacy_status(status.as_str().into());
                         window.set_status(status.into());
                     } else {
-                        window.set_status("Проверка следов завершилась.".into());
+                        window.set_status(
+                            diskreview_core::i18n::text("Проверка следов завершилась.").into(),
+                        );
                     }
                     return;
                 }
@@ -2217,9 +2360,17 @@ impl Controller {
                                     .iter()
                                     .map(|saved| saved.label.as_str().into()),
                             ));
-                            message.unwrap_or_else(|| format!("Снимков: {}.", self.snapshots.len()))
+                            message.unwrap_or_else(|| {
+                                diskreview_core::localized_format!(
+                                    "Снимков: {}.",
+                                    self.snapshots.len()
+                                )
+                            })
                         }
-                        Err(error) => format!("Не удалось прочитать список снимков. {error}"),
+                        Err(error) => diskreview_core::localized_format!(
+                            "Не удалось прочитать список снимков. {error}",
+                            error = error
+                        ),
                     };
                     window.set_snapshot_status(status.as_str().into());
                     window.set_status(status.into());
@@ -2237,9 +2388,12 @@ impl Controller {
                             ));
                             window.set_snapshot_has_diff(true);
                             let status = if lines.is_empty() {
-                                "Изменений нет.".into()
+                                diskreview_core::i18n::text("Изменений нет.").into()
                             } else {
-                                format!("Строк в сравнении: {}.", lines.len())
+                                diskreview_core::localized_format!(
+                                    "Строк в сравнении: {}.",
+                                    lines.len()
+                                )
                             };
                             self.snapshot_diff = Some(Arc::new(diff));
                             status
@@ -2255,7 +2409,7 @@ impl Controller {
                     self.job = None;
                     window.set_busy(false);
                     let status = result
-                        .map(|()| "Файл сохранён.".to_owned())
+                        .map(|()| diskreview_core::i18n::text("Файл сохранён.").to_owned())
                         .unwrap_or_else(|error| error);
                     window.set_snapshot_status(status.as_str().into());
                     window.set_status(status.into());
@@ -2281,11 +2435,17 @@ impl Controller {
                                 }),
                             ));
                             let limit = if result.limited {
-                                " Показаны первые результаты. Уточните запрос."
+                                diskreview_core::i18n::text(
+                                    " Показаны первые результаты. Уточните запрос.",
+                                )
                             } else {
                                 ""
                             };
-                            format!("Результатов: {}.{limit}", self.editor_entries.len())
+                            diskreview_core::localized_format!(
+                                "Результатов: {}.{limit}",
+                                self.editor_entries.len(),
+                                limit = limit
+                            )
                         }
                         Err(error) => error,
                     };
@@ -2300,7 +2460,10 @@ impl Controller {
                     self.editor_backups = match result {
                         Ok(backups) => backups,
                         Err(error) => {
-                            status.push_str(&format!(" Список копий недоступен. {error}"));
+                            status.push_str(&diskreview_core::localized_format!(
+                                " Список копий недоступен. {error}",
+                                error = error
+                            ));
                             Vec::new()
                         }
                     };
@@ -2322,9 +2485,11 @@ impl Controller {
                         Ok(watch) if !cancelled => {
                             self.install_watch = Some(Arc::new(watch));
                             window.set_install_watching(true);
-                            "Исходный снимок готов. Запустите установщик. По завершении нажмите «Завершить и сравнить».".to_owned()
+                            diskreview_core::i18n::text("Исходный снимок готов. Запустите установщик. По завершении нажмите «Завершить и сравнить».").to_owned()
                         }
-                        Ok(_) => "Исходная проверка остановлена.".into(),
+                        Ok(_) => {
+                            diskreview_core::i18n::text("Исходная проверка остановлена.").into()
+                        }
                         Err(error) => error,
                     };
                     window.set_install_status(status.as_str().into());
@@ -2358,7 +2523,10 @@ impl Controller {
                     let mut status = match result {
                         Ok(report) => {
                             let status = report.as_ref().map_or_else(
-                                || "Сохранённых отчётов пока нет.".into(),
+                                || {
+                                    diskreview_core::i18n::text("Сохранённых отчётов пока нет.")
+                                        .into()
+                                },
                                 install::Report::status,
                             );
                             self.install_report = report;
@@ -2395,15 +2563,21 @@ impl Controller {
                     let status = match result {
                         Ok(tree) => {
                             let result = if tree.stopped {
-                                "Сканирование остановлено, показана часть данных."
+                                diskreview_core::i18n::text(
+                                    "Сканирование остановлено, показана часть данных.",
+                                )
                             } else if tree.limited {
-                                "Достигнут предел сканирования, показана часть данных."
+                                diskreview_core::i18n::text(
+                                    "Достигнут предел сканирования, показана часть данных.",
+                                )
                             } else {
-                                "Сканирование завершено."
+                                diskreview_core::i18n::text("Сканирование завершено.")
                             };
-                            let status = format!(
+                            let status = diskreview_core::localized_format!(
                                 "{result} Записей: {}. Пропущено: {}.",
-                                tree.entries, tree.skipped
+                                tree.entries,
+                                tree.skipped,
+                                result = result
                             );
                             self.map_tree = Some(Arc::new(tree));
                             self.map_folder = 0;
@@ -2413,7 +2587,10 @@ impl Controller {
                             self.render_map(window);
                             status
                         }
-                        Err(error) => format!("Не удалось открыть папку. {error}"),
+                        Err(error) => diskreview_core::localized_format!(
+                            "Не удалось открыть папку. {error}",
+                            error = error
+                        ),
                     };
                     window.set_map_note(status.as_str().into());
                     window.set_status(status.into());
@@ -2424,17 +2601,18 @@ impl Controller {
                     self.job = None;
                     window.set_busy(false);
                     let status = if stopped {
-                        "Подготовка к проверке остановлена.".into()
+                        diskreview_core::i18n::text("Подготовка к проверке остановлена.").into()
                     } else {
                         let limited = if review.limited {
-                            " Показаны первые 500 файлов."
+                            diskreview_core::i18n::text(" Показаны первые 500 файлов.")
                         } else {
                             ""
                         };
-                        let status = format!(
+                        let status = diskreview_core::localized_format!(
                             "Файлов для проверки: {}. Пропущено: {}.{limited}",
                             review.files.len(),
-                            review.skipped
+                            review.skipped,
+                            limited = limited
                         );
                         self.map_selected = None;
                         self.map_review = Some(review);
@@ -2453,7 +2631,9 @@ impl Controller {
                             .items
                             .first()
                             .map(|item| item.message.clone())
-                            .unwrap_or_else(|| "Перенос остановлен.".into()),
+                            .unwrap_or_else(|| {
+                                diskreview_core::i18n::text("Перенос остановлен.").into()
+                            }),
                         Err(error) => error,
                     };
                     window.set_map_note(status.as_str().into());
@@ -2490,8 +2670,10 @@ impl Controller {
                                 }
                             })));
                             window.set_status(
-                                "Размеры рассчитаны. Окончательный объём определяет Windows."
-                                    .into(),
+                                diskreview_core::i18n::text(
+                                    "Размеры рассчитаны. Окончательный объём определяет Windows.",
+                                )
+                                .into(),
                             );
                         }
                         Err(e) => window.set_status(e.into()),
@@ -2512,7 +2694,9 @@ impl Controller {
                     self.job = None;
                     window.set_busy(false);
                     self.accept_registry(window, result);
-                    window.set_status("Проверка реестра завершена.".into());
+                    window.set_status(
+                        diskreview_core::i18n::text("Проверка реестра завершена.").into(),
+                    );
                     return;
                 }
                 Ok(Event::RegistryApplied(result, scan)) => {
@@ -2520,7 +2704,10 @@ impl Controller {
                     window.set_busy(false);
                     self.accept_registry(window, scan);
                     let message = result.unwrap_or_else(|error| {
-                        format!("Операция с реестром не завершена. {error}")
+                        diskreview_core::localized_format!(
+                            "Операция с реестром не завершена. {error}",
+                            error = error
+                        )
                     });
                     window.set_registry_message(message.as_str().into());
                     self.maintenance_notes.push(message.clone());
@@ -2535,7 +2722,10 @@ impl Controller {
                         Ok(batch) => self.cleanup_finished(window, batch),
                         Err(error) => Self::show_trash_error(
                             window,
-                            format!("Файлы остались на месте. {error}"),
+                            diskreview_core::localized_format!(
+                                "Файлы остались на месте. {error}",
+                                error = error
+                            ),
                         ),
                     }
                     return;
@@ -2545,7 +2735,7 @@ impl Controller {
                     window.set_busy(false);
                     self.inventory = Some(inventory);
                     self.inventory_selected = None;
-                    window.set_status("Сведения обновлены.".into());
+                    window.set_status(diskreview_core::i18n::text("Сведения обновлены.").into());
                     self.refresh_inventory(window);
                     self.refresh_journal(window);
                     return;
@@ -2556,7 +2746,11 @@ impl Controller {
                     match result {
                         Ok(services) => {
                             window.set_status(
-                                format!("Служб найдено: {}", services.rows.len()).into(),
+                                diskreview_core::localized_format!(
+                                    "Служб найдено: {}",
+                                    services.rows.len()
+                                )
+                                .into(),
                             );
                             window.set_service_message(
                                 services.notice.as_deref().unwrap_or_default().into(),
@@ -2565,9 +2759,16 @@ impl Controller {
                         }
                         Err(error) => {
                             window.set_service_message(
-                                format!("Не удалось обновить список служб. {error}").into(),
+                                diskreview_core::localized_format!(
+                                    "Не удалось обновить список служб. {error}",
+                                    error = error
+                                )
+                                .into(),
                             );
-                            window.set_status("Не удалось обновить список служб.".into());
+                            window.set_status(
+                                diskreview_core::i18n::text("Не удалось обновить список служб.")
+                                    .into(),
+                            );
                         }
                     }
                     self.render_services(window);
@@ -2625,7 +2826,9 @@ impl Controller {
                     self.job = None;
                     window.set_busy(false);
                     self.refresh_journal(window);
-                    window.set_status("Операция прервана из-за ошибки.".into());
+                    window.set_status(
+                        diskreview_core::i18n::text("Операция прервана из-за ошибки.").into(),
+                    );
                     return;
                 }
             }
@@ -2666,16 +2869,19 @@ impl Controller {
                     {
                         detail = item.detail();
                         apply_label = match item.target {
-                            Mode::Manual => "Настроить ручной запуск…",
-                            _ => "Отключить запуск…",
+                            Mode::Manual => diskreview_core::i18n::text("Настроить ручной запуск…"),
+                            _ => diskreview_core::i18n::text("Отключить запуск…"),
                         };
                     }
                     let restore_label = row.saved.map(|mode| {
                         if !detail.is_empty() {
                             detail.push('\n');
                         }
-                        detail.push_str(&format!("Исходный режим · {}", mode.label()));
-                        format!("Подтвердить возврат: {}", mode.label())
+                        detail.push_str(&diskreview_core::localized_format!(
+                            "Исходный режим · {}",
+                            mode.label()
+                        ));
+                        diskreview_core::localized_format!("Подтвердить возврат: {}", mode.label())
                     });
                     ServiceRow {
                         id: row
@@ -2807,7 +3013,7 @@ impl Controller {
                 }
             }
         }
-        let mut summary = format!(
+        let mut summary = diskreview_core::localized_format!(
             "{}В корзине: {moved} · {} · не перенесено: {}",
             if batch.stopped {
                 "Операция остановлена. "
@@ -2816,6 +3022,7 @@ impl Controller {
             },
             size_text(batch.moved_bytes),
             attempted - moved,
+            moved = moved
         );
         if let Some(problem) = first_problem {
             summary.push_str(&format!(". {problem}"));
@@ -2826,11 +3033,16 @@ impl Controller {
             can_retry = true;
         }
         if (batch.stopped || deferred) && !self.marked.is_empty() {
-            summary.push_str(&format!(" В плане осталось файлов: {}.", self.marked.len()));
+            summary.push_str(&diskreview_core::localized_format!(
+                " В плане осталось файлов: {}.",
+                self.marked.len()
+            ));
         }
         if window.get_section() == 5 && can_retry && !self.marked.is_empty() {
             window.set_cleanup_message(summary.into());
-            window.set_status("Оставшиеся файлы можно перенести повторно.".into());
+            window.set_status(
+                diskreview_core::i18n::text("Оставшиеся файлы можно перенести повторно.").into(),
+            );
         } else {
             window.set_status(summary.into());
             if window.get_section() == 5 {
@@ -2851,27 +3063,36 @@ impl Controller {
         match state.reconcile_unresolved() {
             Ok(report) if report.closed > 0 || report.still_open > 0 => {
                 window.set_status(
-                    format!(
+                    diskreview_core::localized_format!(
                         "Журнал: закрыто автоматически {}, ещё требуют проверки {}.",
-                        report.closed, report.still_open
+                        report.closed,
+                        report.still_open
                     )
                     .into(),
                 );
             }
             Ok(_) => {}
             Err(error) => {
-                window.set_status(format!("Не удалось сверить журнал: {error}").into());
+                window.set_status(
+                    diskreview_core::localized_format!(
+                        "Не удалось сверить журнал: {error}",
+                        error = error
+                    )
+                    .into(),
+                );
             }
         }
     }
 
     fn resolve_journal(&mut self, window: &AppWindow, id: &str, decision: JournalDecision) {
         if self.job.is_some() {
-            window.set_status("Дождитесь завершения текущей операции.".into());
+            window.set_status(
+                diskreview_core::i18n::text("Дождитесь завершения текущей операции.").into(),
+            );
             return;
         }
         let Some(state) = self.state.as_mut() else {
-            window.set_status("Журнал недоступен.".into());
+            window.set_status(diskreview_core::i18n::text("Журнал недоступен.").into());
             return;
         };
         let Ok(id) = id.parse::<i64>() else {
@@ -2896,7 +3117,11 @@ impl Controller {
                 .collect(),
             Some(Err(error)) => vec![JournalRow {
                 id: String::new().into(),
-                text: format!("Журнал недоступен: {error}").into(),
+                text: diskreview_core::localized_format!(
+                    "Журнал недоступен: {error}",
+                    error = error
+                )
+                .into(),
                 unresolved: false,
             }],
             None => Vec::new(),
@@ -3007,27 +3232,35 @@ impl Controller {
             .collect::<Vec<_>>();
         let by_volume = volumes
             .iter()
-            .map(|(volume, &size)| format!("Том {volume} · {}", size_text(size)))
+            .map(|(volume, &size)| {
+                diskreview_core::localized_format!(
+                    "Том {volume} · {}",
+                    size_text(size),
+                    volume = volume
+                )
+            })
             .collect::<Vec<_>>()
             .join("   ");
         window.set_marked_count(plan.len() as i32);
         window.set_marked_size(size_text(total).into());
         window.set_plan_categories(model(categories.into_iter().map(
             |(group, (count, bytes))| {
-                format!(
+                diskreview_core::localized_format!(
                     "{} · {} · файлов: {count}",
                     group_name(group),
-                    size_text(bytes)
+                    size_text(bytes),
+                    count = count
                 )
                 .into()
             },
         )));
         window.set_plan_size(
-            format!(
+            diskreview_core::localized_format!(
                 "Выбрано: {} · {}
 {by_volume}",
                 plan.len(),
-                size_text(total)
+                size_text(total),
+                by_volume = by_volume
             )
             .into(),
         );
@@ -3039,7 +3272,8 @@ impl Controller {
             return false;
         }
         let Some(state) = &self.state else {
-            window.set_status("Хранилище исключений недоступно.".into());
+            window
+                .set_status(diskreview_core::i18n::text("Хранилище исключений недоступно.").into());
             return false;
         };
         let change = if add {
@@ -3054,16 +3288,24 @@ impl Controller {
                 self.refresh_results(window);
                 window.set_status(
                     if add {
-                        "Исключение сохранено."
+                        diskreview_core::i18n::text("Исключение сохранено.")
                     } else {
-                        "Исключение снято. Запустите очистку снова, чтобы обновить результаты."
+                        diskreview_core::i18n::text(
+                            "Исключение снято. Запустите очистку снова, чтобы обновить результаты.",
+                        )
                     }
                     .into(),
                 );
                 true
             }
             Err(error) => {
-                window.set_status(format!("Исключение не обновлено: {error}").into());
+                window.set_status(
+                    diskreview_core::localized_format!(
+                        "Исключение не обновлено: {error}",
+                        error = error
+                    )
+                    .into(),
+                );
                 false
             }
         }
@@ -3153,7 +3395,13 @@ impl Controller {
                 && row.candidate().is_some(),
         })));
         window.set_page_label(if self.report.is_some() {
-            format!("{} / {pages} · строк: {}", self.page + 1, matches.len()).into()
+            diskreview_core::localized_format!(
+                "{} / {pages} · строк: {}",
+                self.page + 1,
+                matches.len(),
+                pages = pages
+            )
+            .into()
         } else {
             SharedString::default()
         });
@@ -3176,11 +3424,19 @@ impl Controller {
         }
         self.cleanup_groups = groups.keys().copied().collect();
         window.set_cleanup_categories(model(groups.into_iter().enumerate().map(
-            |(id, (group, (count, chosen, bytes)))| CleanupCategoryRow {
-                id: id as i32,
-                name: group_name(group).into(),
-                summary: format!("Выбрано {chosen} из {count} · всего {}", size_text(bytes)).into(),
-                chosen: count == chosen,
+            |(id, (group, (count, chosen, bytes)))| {
+                CleanupCategoryRow {
+                    id: id as i32,
+                    name: group_name(group).into(),
+                    summary: diskreview_core::localized_format!(
+                        "Выбрано {chosen} из {count} · всего {}",
+                        size_text(bytes),
+                        chosen = chosen,
+                        count = count
+                    )
+                    .into(),
+                    chosen: count == chosen,
+                }
             },
         )));
     }
@@ -3247,7 +3503,7 @@ impl Controller {
         window.set_map_tiles(model(tree.tiles(self.map_folder).into_iter().map(|tile| {
             let node = tile.id.and_then(|id| tree.node(id));
             let name = node.map_or_else(
-                || "Остальные файлы".into(),
+                || diskreview_core::i18n::text("Остальные файлы").into(),
                 |node| node.name().to_string_lossy(),
             );
             MapTile {
@@ -3291,7 +3547,7 @@ impl Controller {
         window.set_detail_kind(kind_id(status));
         window.set_detail_reason(
             if excluded {
-                "Путь входит в пользовательские исключения."
+                diskreview_core::i18n::text("Путь входит в пользовательские исключения.")
             } else {
                 &row.reason
             }
@@ -3339,8 +3595,10 @@ fn kind_id(status: Status) -> i32 {
 
 fn file_status(row: &Row, status: Status) -> &'static str {
     match (status, row.category) {
-        (Status::Cache, Category::Custom) => "Совпадает с маской",
-        (Status::Cache, Category::Temporary | Category::CrashReports) => "Можно перенести",
+        (Status::Cache, Category::Custom) => diskreview_core::i18n::text("Совпадает с маской"),
+        (Status::Cache, Category::Temporary | Category::CrashReports) => {
+            diskreview_core::i18n::text("Можно перенести")
+        }
         _ => status.label(),
     }
 }
@@ -3375,12 +3633,18 @@ fn refresh_custom_rules(window: &AppWindow, profile: Option<&State>) {
 
 fn group_name((category, source): FileGroup) -> String {
     match category {
-        Category::WebCache => format!("Веб-кэш · {source}"),
-        Category::CodeCache => format!("Кэш кода · {source}"),
-        Category::Temporary => "Временные файлы".into(),
-        Category::ApplicationCache => format!("Кэш программы · {source}"),
-        Category::CrashReports => "Дампы сбоев · Windows".into(),
-        Category::Custom => "По своим правилам".into(),
+        Category::WebCache => {
+            diskreview_core::localized_format!("Веб-кэш · {source}", source = source)
+        }
+        Category::CodeCache => {
+            diskreview_core::localized_format!("Кэш кода · {source}", source = source)
+        }
+        Category::Temporary => diskreview_core::i18n::text("Временные файлы").into(),
+        Category::ApplicationCache => {
+            diskreview_core::localized_format!("Кэш программы · {source}", source = source)
+        }
+        Category::CrashReports => diskreview_core::i18n::text("Дампы сбоев · Windows").into(),
+        Category::Custom => diskreview_core::i18n::text("По своим правилам").into(),
         Category::Other => source.into(),
     }
 }
@@ -3400,17 +3664,19 @@ pub(crate) fn raise_window(window: &AppWindow) {
     {
         window.window().set_minimized(false);
     }
-    window.set_status("DiskReview уже открыт — показано это окно.".into());
+    window.set_status(
+        diskreview_core::i18n::text("DiskReview уже открыт — показано это окно.").into(),
+    );
 }
 
 fn journal_text(entry: &JournalEntry) -> String {
     let caption = match entry.status.as_str() {
-        "moved" => "В корзине",
-        "skipped" => "Пропущен",
-        "failed" => "Ошибка",
-        "checked" => "Проверено",
-        "pending" | "verify" => "Проверить",
-        _ => "Запись",
+        "moved" => diskreview_core::i18n::text("В корзине"),
+        "skipped" => diskreview_core::i18n::text("Пропущен"),
+        "failed" => diskreview_core::i18n::text("Ошибка"),
+        "checked" => diskreview_core::i18n::text("Проверено"),
+        "pending" | "verify" => diskreview_core::i18n::text("Проверить"),
+        _ => diskreview_core::i18n::text("Запись"),
     };
     format!(
         "{caption} · {} UTC\n{}\n{} · {}",
@@ -3431,7 +3697,9 @@ fn display_name(row: &Row) -> String {
         .path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("Имя с нестандартной кодировкой");
+        .unwrap_or(diskreview_core::i18n::text(
+            "Имя с нестандартной кодировкой",
+        ));
     let hashed =
         |key: &str, length| key.len() == length && key.bytes().all(|b| b.is_ascii_hexdigit());
     if matches!(row.category, Category::WebCache | Category::CodeCache)
@@ -3445,11 +3713,16 @@ fn display_name(row: &Row) -> String {
 
 pub(crate) fn size_text(bytes: u64) -> String {
     if bytes < 1024 {
-        return format!("{bytes} Б");
+        return diskreview_core::localized_format!("{bytes} Б", bytes = bytes);
     }
     let mut value = bytes as f64 / 1024.;
-    for units in ["КиБ", "МиБ", "ГиБ", "ТиБ"] {
-        if value < 1024. || units == "ТиБ" {
+    for units in [
+        diskreview_core::i18n::text("КиБ"),
+        diskreview_core::i18n::text("МиБ"),
+        diskreview_core::i18n::text("ГиБ"),
+        diskreview_core::i18n::text("ТиБ"),
+    ] {
+        if value < 1024. || units == diskreview_core::i18n::text("ТиБ") {
             return format!("{value:.1} {units}").replace('.', ",");
         }
         value /= 1024.;

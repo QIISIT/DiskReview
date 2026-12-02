@@ -31,7 +31,9 @@ impl Key {
                 format!("RecentDocs\\{extension}")
             }
             Self::Recent(_) => {
-                return Err(io::Error::other("Недопустимый раздел недавних файлов."));
+                return Err(io::Error::other(crate::i18n::text(
+                    "Недопустимый раздел недавних файлов.",
+                )));
             }
             Self::Run => "RunMRU".into(),
             Self::TypedPaths => "TypedPaths".into(),
@@ -83,7 +85,7 @@ impl Trace {
     }
 
     pub(super) fn label(&self) -> String {
-        format!(
+        localized_format!(
             r"HKCU\{} · параметров: {}",
             self.key.path().unwrap_or_default(),
             self.values.len()
@@ -96,16 +98,18 @@ fn values(key: &RegKey, kind: &Key) -> io::Result<Vec<Value>> {
     let mut bytes = 0usize;
     for (i, item) in key.enum_values().enumerate() {
         if i == MAX_VALUES {
-            return Err(io::Error::other("Слишком много параметров в разделе."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Слишком много параметров в разделе.",
+            )));
         }
         let (name, raw) = item?;
         let value = Value::from_raw(name, raw);
         if kind.includes(&value) {
             bytes = bytes.saturating_add(value.bytes.len());
             if value.bytes.len() > MAX_VALUE_BYTES || bytes > MAX_BACKUP as usize / 4 {
-                return Err(io::Error::other(
+                return Err(io::Error::other(crate::i18n::text(
                     "Слишком большой объём параметров в разделе.",
-                ));
+                )));
             }
             values.push(value);
         }
@@ -127,7 +131,7 @@ pub(super) fn scan(
                 if stop.load(Ordering::Relaxed) || index == MAX_RECENT_TYPES {
                     push_note(
                         notes,
-                        "Проверка типов недавних документов ограничена.".into(),
+                        crate::i18n::text("Проверка типов недавних документов ограничена.").into(),
                     );
                     break;
                 }
@@ -175,7 +179,7 @@ fn transacted(tx: &Transaction, kind: &Key) -> io::Result<RegKey> {
     let path = kind.path()?;
     let (parent, name) = path
         .rsplit_once('\\')
-        .ok_or_else(|| io::Error::other("Путь недоступен."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Путь недоступен.")))?;
     let parent = registry_values::open_path(HKCU, parent)?;
     open_physical(&parent, name)?;
     tx.key(&parent, &native_name(&parent)?, name)
@@ -188,7 +192,9 @@ pub(super) fn remove(traces: &[Trace]) -> io::Result<usize> {
     for trace in traces {
         let key = transacted(&tx, &trace.key)?;
         if values(&key, &trace.key)? != trace.values {
-            return Err(io::Error::other("История изменилась. Проверьте её снова."));
+            return Err(io::Error::other(crate::i18n::text(
+                "История изменилась. Проверьте её снова.",
+            )));
         }
         handles.push(key);
     }
@@ -209,11 +215,15 @@ pub(super) fn restore(path: &Path) -> io::Result<usize> {
         .iter()
         .any(|backup| platform::contains(backup, path) && platform::contains(path, backup))
     {
-        return Err(io::Error::other("Выберите копию из списка DiskReview."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Выберите копию из списка DiskReview.",
+        )));
     }
     let Backup { version, traces } = registry_values::read::<Backup<Vec<Trace>>>(path, MAX_BACKUP)?;
     if version != 1 || traces.is_empty() || traces.len() > MAX_RECENT_TYPES + 4 {
-        return Err(io::Error::other("Нераспознанная резервная копия."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Нераспознанная резервная копия.",
+        )));
     }
     let tx = Transaction::new()?;
     let mut branches = BTreeSet::new();
@@ -223,13 +233,15 @@ pub(super) fn restore(path: &Path) -> io::Result<usize> {
             || trace.values.is_empty()
             || trace.values.len() > MAX_VALUES
         {
-            return Err(io::Error::other("Копия содержит недопустимый раздел."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Копия содержит недопустимый раздел.",
+            )));
         }
         let key = transacted(&tx, &trace.key)?;
         if !values(&key, &trace.key)?.is_empty() {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Появилась новая история. Восстановление остановлено.",
-            ));
+            )));
         }
         let mut names = BTreeSet::new();
         for value in trace.values {
@@ -237,11 +249,17 @@ pub(super) fn restore(path: &Path) -> io::Result<usize> {
                 || value.bytes.len() > MAX_VALUE_BYTES
                 || !names.insert(value.name.to_ascii_lowercase())
             {
-                return Err(io::Error::other("Копия содержит недопустимый параметр."));
+                return Err(io::Error::other(crate::i18n::text(
+                    "Копия содержит недопустимый параметр.",
+                )));
             }
             match key.get_raw_value(&value.name) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                _ => return Err(io::Error::other("Параметр уже существует или недоступен.")),
+                _ => {
+                    return Err(io::Error::other(crate::i18n::text(
+                        "Параметр уже существует или недоступен.",
+                    )));
+                }
             }
             value.write(&key)?;
             count += 1;

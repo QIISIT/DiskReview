@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { ListView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 import { ConfirmAction } from "system-views.slint";
@@ -30,18 +31,18 @@ export component StartupManager inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         Action {
-            label: "Записи";
+            label: Locale.text("Записи");
             active: !root.show-backups;
             clicked => { root.show-backups = false; root.selected = -1; root.pending = -1; }
         }
         Action {
-            label: "Отмена изменений";
+            label: Locale.text("Отмена изменений");
             active: root.show-backups;
             clicked => { root.show-backups = true; root.selected = -1; root.pending = -1; }
         }
         Rectangle { horizontal-stretch: 1; }
         Action {
-            label: "Обновить";
+            label: Locale.text("Обновить");
             enabled: !root.busy;
             clicked => { root.selected = -1; root.pending = -1; root.reload(); }
         }
@@ -66,29 +67,29 @@ export component StartupManager inherits VerticalLayout {
     if root.selected >= 0 && root.pending < 0 : HorizontalLayout {
         spacing: 8px;
         if root.show-backups : Action {
-            label: "Отменить изменение";
+            label: Locale.text("Отменить изменение");
             enabled: !root.busy;
             clicked => { root.change(root.selected, 3); root.selected = -1; }
         }
         if !root.show-backups && root.item.can-toggle : Action {
-            label: root.item.enabled ? "Выключить…" : "Включить…";
+            label: root.item.enabled ? Locale.text("Выключить…") : Locale.text("Включить…");
             enabled: !root.busy;
             clicked => { root.pending = root.item.enabled ? 0 : 1; }
         }
         if !root.show-backups && root.item.can-delay : Action {
-            label: "Задержать на 2 минуты…";
+            label: Locale.text("Задержать на 2 минуты…");
             enabled: !root.busy;
             clicked => { root.pending = 2; }
         }
-        if !root.show-backups && !root.item.can-toggle : Text { text: "Доступно для просмотра"; color: Colors.mute; }
+        if !root.show-backups && !root.item.can-toggle : Text { text: Locale.text("Доступно для просмотра"); color: Colors.mute; }
         Rectangle { horizontal-stretch: 1; }
     }
     if root.pending >= 0 : ConfirmAction {
         heading: root.item.name;
-        detail: root.pending == 2 ? "Сохранить копию и включить задержку запуска на две минуты?" :
-            root.pending == 0 ? "Сохранить копию и выключить автозапуск для этой записи?" :
-            "Сохранить копию и включить автозапуск для этой записи?";
-        confirm-label: "Подтвердить";
+        detail: root.pending == 2 ? Locale.text("Сохранить копию и включить задержку запуска на две минуты?") :
+            root.pending == 0 ? Locale.text("Сохранить копию и выключить автозапуск для этой записи?") :
+            Locale.text("Сохранить копию и включить автозапуск для этой записи?");
+        confirm-label: Locale.text("Подтвердить");
         enabled: !root.busy;
         confirmed => {
             root.change(root.selected, root.pending);
