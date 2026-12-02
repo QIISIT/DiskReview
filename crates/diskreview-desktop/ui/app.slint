@@ -16,6 +16,7 @@ import { RegistrySnapshots } from "registry-snapshot.slint";
 import { PrivacyView } from "privacy.slint";
 import { ScanSchedule } from "schedule.slint";
 import { ThemeSettings } from "theme.slint";
+import { ServicingView } from "servicing.slint";
 import { UpdateSettings } from "update.slint";
 import { FolderMap, MapRow, MapTile } from "space-map.slint";
 export { MapRow, MapTile }
@@ -313,6 +314,10 @@ export component AppWindow inherits Window {
     in property <bool> update-installable;
     in property <string> update-version;
     in property <string> update-status;
+    in property <[string]> servicing-rows;
+    in property <[string]> servicing-warnings;
+    callback servicing_scan();
+    callback servicing_apply(int);
     callback update_check();
     callback update_install();
     callback update_auto_changed(bool);
@@ -430,7 +435,7 @@ export component AppWindow inherits Window {
                             root.section == 7 ? "Резервные копии" :
                             root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : root.section == 11 ? "Следы активности" :
                             root.section == 12 ? "Снимки реестра" : root.section == 13 ? "Редактор реестра" :
-                            root.section == 14 ? "Наблюдение установки" : "Журнал";
+                            root.section == 15 ? "Остатки обновлений Windows" : root.section == 14 ? "Наблюдение установки" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
@@ -566,6 +571,7 @@ export component AppWindow inherits Window {
                         Action { label: "Категории"; active: !root.cleanup-files; clicked => { root.cleanup-files = false; } }
                         Action { label: "Файлы"; active: root.cleanup-files; clicked => { root.cleanup-files = true; } }
                         Rectangle { horizontal-stretch: 1; }
+                        if root.native-windows : Action { label: "Обновления Windows"; enabled: !root.busy; clicked => { root.section_requested(15); } }
                         if root.native-windows : Action {
                             label: "Следы активности"; enabled: !root.busy;
                             clicked => { root.section_requested(11); }
@@ -1034,6 +1040,11 @@ export component AppWindow inherits Window {
                     apply(index) => { root.registry_apply(index); }
                 }
 
+                if root.section == 15 && root.native-windows : ServicingView {
+                    vertical-stretch: 1; rows: root.servicing-rows; warnings: root.servicing-warnings; busy: root.busy;
+                    back => { root.section_requested(1); } scan => { root.servicing_scan(); }
+                    apply(id) => { root.servicing_apply(id); }
+                }
                 if root.section == 8 : FolderMap {
                     permanent-deletion: root.permanent-deletion;
                     vertical-stretch: 1;
