@@ -2002,7 +2002,12 @@ impl Controller {
         if let Err(error) = thread::Builder::new()
             .name("diskreview-worker".into())
             .spawn(move || {
-                let event = run(&worker_stop, &send);
+                let mut event = run(&worker_stop, &send);
+                if let Event::Scanned(report, _, _) = &mut event {
+                    report.rows.sort_unstable_by(|a, b| {
+                        b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path))
+                    });
+                }
                 let _ = send.send(event);
             })
         {
@@ -2097,10 +2102,7 @@ impl Controller {
                     );
                     return;
                 }
-                Ok(Event::Scanned(mut report, depth, registry)) => {
-                    report
-                        .rows
-                        .sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
+                Ok(Event::Scanned(report, depth, registry)) => {
                     let partial = report.stopped || job.stop.load(Ordering::Relaxed);
                     let attention =
                         report.limited || report.skipped_entries > 0 || !report.notes.is_empty();

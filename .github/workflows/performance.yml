@@ -1,0 +1,53 @@
+name: Scan performance
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - crates/diskreview-core/src/scan.rs
+      - crates/diskreview-core/src/space_map.rs
+      - tests/performance.py
+      - .github/workflows/performance.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            exe: diskreview
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            exe: diskreview.exe
+    runs-on: ${{ matrix.os }}
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'windows-2022' && '-Ctarget-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: after
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.base.sha || '8ad4b4bfb6a650e7d0b4ad5dafae9cedbfab6ae9' }}
+          path: before
+      - run: rustup update stable --no-self-update
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+        working-directory: before
+      - name: Retain baseline executable and free compilation space
+        shell: python
+        run: |
+          from pathlib import Path
+          import shutil
+          target=Path("before/target")
+          binary=next(target.glob("*/release/diskreview.exe"), None) or next(target.glob("*/release/diskreview"))
+          shutil.copy2(binary, Path("before") / binary.name)
+          shutil.rmtree(target)
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+        working-directory: after
+      - name: Measure both executables
+        run: python after/tests/performance.py before/${{ matrix.exe }} after/target/${{ matrix.target }}/release/${{ matrix.exe }}
