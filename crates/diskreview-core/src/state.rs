@@ -91,6 +91,21 @@ impl Schedule {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TraySettings {
+    pub hide: bool,
+    pub startup: bool,
+}
+
+impl Default for TraySettings {
+    fn default() -> Self {
+        Self {
+            hide: true,
+            startup: false,
+        }
+    }
+}
+
 const DATABASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 pub struct State {
@@ -340,6 +355,29 @@ impl State {
         Ok(())
     }
 
+    pub fn tray_settings(&self) -> Result<TraySettings> {
+        Ok(match self.preference("tray.behavior")?.as_deref() {
+            Some("0,0") => TraySettings {
+                hide: false,
+                startup: false,
+            },
+            Some("0,1") => TraySettings {
+                hide: false,
+                startup: true,
+            },
+            Some("1,1") => TraySettings {
+                hide: true,
+                startup: true,
+            },
+            _ => TraySettings::default(),
+        })
+    }
+
+    pub fn set_tray_settings(&self, settings: TraySettings) -> Result<()> {
+        let value = format!("{},{}", u8::from(settings.hide), u8::from(settings.startup));
+        self.set_preference("tray.behavior", Some(&value))
+    }
+
     pub fn custom_rules(&self) -> Result<Vec<crate::custom_rules::CustomRule>> {
         self.preference("custom_rules")?
             .map_or_else(|| Ok(Vec::new()), |value| Ok(serde_json::from_str(&value)?))
@@ -518,6 +556,30 @@ fn path_presence(path: &Path) -> PathPresence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_settings_default_to_hide_with_login_disabled_and_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tray.sqlite3");
+        let state = State::open_at(&path).unwrap();
+        assert_eq!(
+            state.tray_settings().unwrap(),
+            TraySettings {
+                hide: true,
+                startup: false
+            }
+        );
+        for hide in [true, false] {
+            for startup in [true, false] {
+                let settings = TraySettings { hide, startup };
+                state.set_tray_settings(settings).unwrap();
+                assert_eq!(
+                    State::open_at(&path).unwrap().tray_settings().unwrap(),
+                    settings
+                );
+            }
+        }
+    }
 
     #[test]
     fn bundled_sqlite_includes_the_wal_fix() {

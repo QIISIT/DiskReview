@@ -665,22 +665,6 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         }
     });
 
-    let weak = window.as_weak();
-    window.window().on_close_requested(move || {
-        if let Some(window) = weak.upgrade() {
-            if window.get_busy() {
-                if window.get_cancelable() {
-                    window.invoke_stop_requested();
-                } else {
-                    window.set_status("Дождитесь завершения операции с реестром.".into());
-                }
-                return slint::CloseRequestResponse::KeepWindowShown;
-            }
-            window.invoke_update_closing();
-        }
-        slint::CloseRequestResponse::HideWindow
-    });
-
     bind_system(window, &shared);
 
     let weak = window.as_weak();
@@ -3209,7 +3193,8 @@ fn group_name((category, source): FileGroup) -> String {
     }
 }
 
-fn raise_window(window: &AppWindow) {
+pub(crate) fn raise_window(window: &AppWindow) {
+    let _ = window.show();
     use slint::winit_030::{WinitWindowAccessor, winit};
     if window
         .window()

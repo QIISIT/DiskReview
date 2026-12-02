@@ -315,6 +315,11 @@ export component AppWindow inherits Window {
     callback update_install();
     callback update_auto_changed(bool);
     callback update_closing();
+    in property <bool> tray-hide: true;
+    in property <bool> tray-startup;
+    in property <bool> tray-saving;
+    in property <string> tray-status;
+    callback tray-save(bool, bool);
     in-out property <bool> retry-msi;
     in property <string> confirm-title;
     in property <string> confirm-detail;
@@ -411,7 +416,7 @@ export component AppWindow inherits Window {
                         text: root.section == 0 ? "Состояние диска" :
                             root.section == 1 ? "Очистка файлов" :
                             root.section == 2 ? "Личные файлы" :
-                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : root.settings-tab == 7 ? "Расписание проверки" : root.settings-tab == 8 ? "Свои правила" : root.settings-tab == 9 ? "Автозапуск Windows" : "Настройки") :
+                            root.section == 3 ? (root.settings-tab == 3 ? "Службы" : root.settings-tab == 5 ? "Оформление" : root.settings-tab == 6 ? "Обновления" : root.settings-tab == 7 ? "Расписание проверки" : root.settings-tab == 8 ? "Свои правила" : root.settings-tab == 9 ? "Автозапуск Windows" : root.settings-tab == 10 ? "Фоновый режим" : "Настройки") :
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
@@ -768,6 +773,19 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                if root.section == 3 && root.settings-tab == 10 : VerticalLayout {
+                    spacing: 8px;
+                    close-to-tray := CheckBox { text: "Сворачивать в трей при закрытии"; checked: root.tray-hide; enabled: !root.tray-saving; }
+                    start-in-tray := CheckBox { text: "Запускать свёрнутым при входе"; checked: root.tray-startup; enabled: !root.tray-saving; }
+                    Text { text: root.tray-status; color: Colors.mute; wrap: word-wrap; }
+                    Action {
+                        label: "Сохранить"; enabled: !root.tray-saving &&
+                            (close-to-tray.checked != root.tray-hide || start-in-tray.checked != root.tray-startup);
+                        clicked => { root.tray-save(close-to-tray.checked, start-in-tray.checked); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                }
+
                 if root.section == 3 && root.settings-tab == 9 && root.native-windows : StartupManager {
                     entries: root.startup-entries;
                     backups: root.startup-backups;
@@ -849,6 +867,7 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     spacing: 12px;
                     HorizontalLayout {
+                        Action { label: "Фоновый режим"; enabled: !root.busy; clicked => { root.settings_requested(10); } }
                         Action { label: "Свои правила очистки"; enabled: !root.busy; clicked => { root.settings_requested(8); } }
                         if root.native-windows : Action {
                             label: "Автозапуск";

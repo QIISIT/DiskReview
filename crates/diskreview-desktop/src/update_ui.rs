@@ -202,7 +202,7 @@ impl Updates {
         window.set_update_installable(true);
         window.set_update_status(
             if self.auto {
-                "Обновление проверено. Оно установится при закрытии DiskReview."
+                "Обновление проверено. Оно установится при выходе из DiskReview."
             } else {
                 "Обновление проверено и готово к установке."
             }

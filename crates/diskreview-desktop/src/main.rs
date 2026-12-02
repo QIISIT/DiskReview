@@ -9,11 +9,11 @@ mod schedule;
 mod session;
 #[cfg(windows)]
 mod startup_ui;
+mod tray;
 mod update;
 mod update_ui;
 
 use diskreview_core::{scan, state::State};
-use slint::ComponentHandle as _;
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
@@ -24,9 +24,10 @@ slint::include_modules!();
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
-        [] => launch_window(false)?,
+        [] => launch_window(false, false)?,
+        [flag] if flag == "--start-minimized" => launch_window(false, true)?,
         [flag] if flag == "--scheduled-scan" => schedule::run()?,
-        [flag] if flag == "--review-scheduled" => launch_window(true)?,
+        [flag] if flag == "--review-scheduled" => launch_window(true, false)?,
         [flag] if flag == "--help" => {
             println!(
                 "DiskReview\n  diskreview\n  diskreview --version\n  diskreview --licenses\n  diskreview --scan-json [--folder АБСОЛЮТНЫЙ_ПУТЬ]"
@@ -46,7 +47,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn launch_window(scheduled_review: bool) -> Result<(), Box<dyn Error>> {
+fn launch_window(scheduled_review: bool, start_hidden: bool) -> Result<(), Box<dyn Error>> {
     if let Err(message) = session::require_display() {
         session::show_message(&message);
         return Err(message.into());
@@ -57,7 +58,7 @@ fn launch_window(scheduled_review: bool) -> Result<(), Box<dyn Error>> {
     let instance = match instance::Launch::claim() {
         Ok(instance::Launch::Primary(instance)) => instance,
         Ok(instance::Launch::AlreadyRunning) => {
-            if !scheduled_review {
+            if !scheduled_review && !start_hidden {
                 already_running();
             }
             return Ok(());
@@ -68,7 +69,9 @@ fn launch_window(scheduled_review: bool) -> Result<(), Box<dyn Error>> {
             return Err(message.into());
         }
     };
-    let launched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_window(instance)));
+    let launched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_window(instance, start_hidden)
+    }));
     match launched {
         Ok(result) => result,
         Err(payload) => {
@@ -111,14 +114,15 @@ fn already_running() {
     }
 }
 
-fn run_window(instance: instance::Instance) -> Result<(), Box<dyn Error>> {
+fn run_window(instance: instance::Instance, start_hidden: bool) -> Result<(), Box<dyn Error>> {
     let app = AppWindow::new()?;
     controller::connect(&app, instance);
     schedule::connect(&app);
     #[cfg(windows)]
     startup_ui::connect(&app);
     let handoff = update_ui::connect(&app);
-    app.run()?;
+    let _tray = tray::connect(&app, start_hidden)?;
+    slint::run_event_loop_until_quit()?;
     if let Some((prepared, restart)) = handoff.borrow_mut().take() {
         update::finish(prepared, restart);
     }
