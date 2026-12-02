@@ -90,61 +90,95 @@ pub fn prepare(archive: &Path, kind: Package) -> io::Result<PathBuf> {
     Ok(payload)
 }
 
-fn publisher_matches(expected: &str, actual: &str) -> bool {
-    let expected = expected.trim();
-    expected.len() == 64
-        && expected.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && expected.eq_ignore_ascii_case(actual.trim())
+fn valid_pin(value: Option<&str>) -> Option<&str> {
+    value
+        .map(str::trim)
+        .filter(|pin| pin.len() == 64 && pin.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn publisher_pin() -> Option<&'static str> {
+    valid_pin(option_env!("DISKREVIEW_WINDOWS_PUBLISHER_SHA256"))
+}
+
+pub fn publisher_disabled() -> bool {
+    publisher_pin().is_none()
+}
+
+fn verify_with(
+    pin: Option<&str>,
+    signer: impl FnOnce() -> io::Result<Option<String>>,
+) -> io::Result<()> {
+    let pin = valid_pin(pin).ok_or_else(|| io::Error::other(super::disabled_message()))?;
+    if signer()?.is_some_and(|fingerprint| pin.eq_ignore_ascii_case(fingerprint.trim())) {
+        return Ok(());
+    }
+    Err(io::Error::other(diskreview_core::i18n::text(
+        "Подпись обновления недействительна или издатель не совпадает.",
+    )))
 }
 
 pub fn verify_publisher(payload: &Path) -> io::Result<()> {
-    let Some(pin) =
-        option_env!("DISKREVIEW_WINDOWS_PUBLISHER_SHA256").filter(|pin| !pin.trim().is_empty())
-    else {
-        return Ok(());
-    };
-    let shell = tool(r"WindowsPowerShell\v1.0\powershell").ok_or_else(|| {
-        io::Error::other(diskreview_core::i18n::text(
-            "Не найден системный PowerShell для проверки подписи.",
-        ))
-    })?;
-    let result = background(&shell)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("publisher.ps1"),
-        ])
-        .env("DISKREVIEW_VERIFY_FILE", payload)
-        .output()?;
-    if !result.status.success() || !publisher_matches(pin, &String::from_utf8_lossy(&result.stdout))
-    {
-        return Err(io::Error::other(diskreview_core::i18n::text(
-            "Подпись обновления недействительна или издатель не совпадает.",
-        )));
-    }
+    verify_with(publisher_pin(), || {
+        let shell = tool(r"WindowsPowerShell\v1.0\powershell").ok_or_else(|| {
+            io::Error::other(diskreview_core::i18n::text(
+                "Не найден системный PowerShell для проверки подписи.",
+            ))
+        })?;
+        let result = background(&shell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                include_str!("publisher.ps1"),
+            ])
+            .env("DISKREVIEW_VERIFY_FILE", payload)
+            .output()?;
+        // publisher.ps1 emits a fingerprint only for a Valid Authenticode signature.
+        Ok(result
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&result.stdout).into_owned()))
+    })
+}
+
+pub fn open_releases() -> io::Result<()> {
+    let explorer = diskreview_core::maintenance::system_dir()?
+        .parent()
+        .ok_or_else(|| io::Error::other("Windows directory is unavailable"))?
+        .join("explorer.exe");
+    Command::new(explorer).arg(super::RELEASES_PAGE).spawn()?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn publisher_pin_requires_an_exact_sha256_fingerprint() {
-        let digest = "aB".repeat(32);
-        assert!(super::publisher_matches(
-            &digest,
-            &format!("{}\r\n", digest.to_uppercase())
-        ));
-        assert!(!super::publisher_matches(&digest, &"bb".repeat(32)));
-        assert!(!super::publisher_matches("short", "short"));
-        assert!(!super::publisher_matches(
-            &digest,
-            &format!("other {digest}")
-        ));
+    fn refuses_missing_empty_and_malformed_pins_before_calling_verifier() {
+        for pin in [None, Some(""), Some("  "), Some("short")] {
+            assert!(verify_with(pin, || panic!("verifier must not run")).is_err());
+        }
+    }
+
+    #[test]
+    fn requires_a_valid_signature_and_the_exact_sha256_certificate_fingerprint() {
+        let pin = "ab".repeat(32);
+        assert!(verify_with(Some(&pin), || Ok(None)).is_err());
+        assert!(verify_with(Some(&pin), || Ok(Some("cd".repeat(32)))).is_err());
+        assert!(verify_with(Some(&pin), || Ok(Some(format!("other {pin}")))).is_err());
+        assert!(
+            verify_with(Some(&pin), || Ok(Some(format!(
+                "{}\r\n",
+                pin.to_uppercase()
+            ))))
+            .is_ok()
+        );
     }
 }
 
 pub fn apply(prepared: Prepared, restart: bool) -> io::Result<()> {
+    verify_publisher(&prepared.payload)?;
     let shell = tool(r"WindowsPowerShell\v1.0\powershell").ok_or_else(|| {
         io::Error::other(diskreview_core::i18n::text(
             "не найден системный PowerShell",

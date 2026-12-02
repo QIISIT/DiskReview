@@ -8,8 +8,6 @@ permissions:
   contents: read
 jobs:
   build:
-    env:
-      DISKREVIEW_WINDOWS_PUBLISHER_SHA256: ${{ vars.DISKREVIEW_WINDOWS_PUBLISHER_SHA256 }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +35,33 @@ jobs:
         run: |
           cargo build --release --locked --workspace
           dbus-run-session -- cargo test --release --locked --workspace
+      - name: Set the publisher pin for signed Windows builds
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          OFFICIAL: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+          PFX_CONFIGURED: ${{ secrets.DISKREVIEW_WINDOWS_SIGNING_PFX != '' }}
+          CONFIGURED_PIN: ${{ vars.DISKREVIEW_WINDOWS_PUBLISHER_SHA256 }}
+          CONFIGURED_REQUIRE_SIGNING: ${{ vars.DISKREVIEW_REQUIRE_SIGNING }}
+        run: |
+          $pin = ''
+          $required = $false
+          if ($env:OFFICIAL -eq 'true') {
+            $required = ([string]$env:CONFIGURED_REQUIRE_SIGNING).Trim() -in 'true', '1'
+            $configuredPin = ([string]$env:CONFIGURED_PIN).Trim()
+            if ($required -or $env:PFX_CONFIGURED -eq 'true' -or $configuredPin -ne '') {
+              if ($configuredPin -notmatch '\A[0-9A-Fa-f]{64}\z') {
+                throw 'Windows signing requires an embedded SHA-256 publisher fingerprint.'
+              }
+              if ($env:PFX_CONFIGURED -ne 'true') {
+                throw 'Windows signing is configured but the PFX secret is missing.'
+              }
+              $required = $true
+              $pin = $configuredPin
+            }
+          }
+          "DISKREVIEW_WINDOWS_PUBLISHER_SHA256=$pin" >> $env:GITHUB_ENV
+          "DISKREVIEW_REQUIRE_SIGNING=$required" >> $env:GITHUB_ENV
       - name: Run Windows checks
         if: runner.os == 'Windows'
         env:
@@ -49,6 +74,10 @@ jobs:
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: python -m unittest discover -s scripts -p test_sign_windows.py
+      - name: Check Windows updater rollback
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tests/windows_update_rollback.ps1
       - name: Package Linux
         if: runner.os == 'Linux'
         run: python scripts/package.py

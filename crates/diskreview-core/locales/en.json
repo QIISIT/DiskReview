@@ -1087,5 +1087,9 @@
   "фоновые загрузки и обмен могут замедлиться.": "background downloads and peer transfers may slow down.",
   "целевой путь отсутствует": "target path is missing",
   "чтение данных Windows остановлено": "Windows data collection stopped",
-  "этот ПК делится подключением или программы зависят от ICS.": "the PC shares a connection or programs depend on ICS."
+  "этот ПК делится подключением или программы зависят от ICS.": "the PC shares a connection or programs depend on ICS.",
+  "Обновления Windows в приложении отключены. В этой сборке нет доверенного отпечатка издателя. Загрузите выпуск вручную с GitHub.": "In-app updates are disabled on Windows. This build has no trusted publisher fingerprint. Download the release manually from GitHub.",
+  "Открыть страницу выпусков GitHub": "Open GitHub Releases",
+  "Не удалось открыть страницу выпусков GitHub.": "Could not open the GitHub Releases page.",
+  "Установка обновления завершилась с ошибкой. Предыдущая версия восстановлена.": "The update failed. The previous version has been restored."
 }
