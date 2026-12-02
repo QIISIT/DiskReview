@@ -123,7 +123,7 @@ def sign_installer(output, environ, **options):
         write_checksum(installer)
         return True
     marker = installer.with_name(installer.name.removesuffix("-Setup.exe") + "-UNSIGNED.txt")
-    marker.write_text("This Windows installer has no Authenticode signature.\n", encoding="ascii")
+    marker.write_text("This Windows installer has no Authenticode signature. In-app updates are disabled.\n", encoding="ascii")
     print("Windows signing is unconfigured. The installer is labeled unsigned.")
     return False
 

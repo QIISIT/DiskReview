@@ -37,6 +37,19 @@ pub fn connect(window: &AppWindow) -> Handoff {
             .is_some_and(|state| state.auto_update().unwrap_or(false));
     let notice = update::take_notice();
     window.set_update_version(update::CURRENT.into());
+    if update::publisher_disabled() {
+        window.set_update_disabled_message(update::disabled_message().into());
+    }
+    let weak = window.as_weak();
+    window.on_update_open_releases(move || {
+        if let Some(window) = weak.upgrade()
+            && update::open_releases().is_err()
+        {
+            window.set_update_status(
+                diskreview_core::i18n::text("Не удалось открыть страницу выпусков GitHub.").into(),
+            );
+        }
+    });
     window.set_update_auto_available(supported);
     window.set_update_auto(auto);
     window.set_update_status(

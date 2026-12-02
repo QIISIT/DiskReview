@@ -6,6 +6,8 @@ export component UpdateSettings inherits VerticalLayout {
     in property <string> version;
     in property <string> status;
     in property <[string]> checksums;
+    in property <string> disabled-message;
+    callback open-releases();
     in-out property <bool> auto;
     in property <bool> auto-available;
     in property <bool> checking;
@@ -27,6 +29,18 @@ export component UpdateSettings inherits VerticalLayout {
             text: Locale.text("Источник обновлений · GitHub Releases / QIISIT/DiskReview");
             color: Colors.mute;
             wrap: word-wrap;
+        }
+    }
+    if root.disabled-message != "" : VerticalLayout {
+        spacing: 8px;
+        Text { text: root.disabled-message; color: Colors.ink; wrap: word-wrap; }
+        HorizontalLayout {
+            Action {
+                label: Locale.text("Открыть страницу выпусков GitHub");
+                primary: true;
+                clicked => { root.open-releases(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
     }
     CheckBox {
