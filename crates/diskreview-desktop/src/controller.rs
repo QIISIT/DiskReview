@@ -8,7 +8,7 @@ use diskreview_core::{
     custom_rules::CustomRule,
     inventory::{self, Inventory},
     maintenance::{self, Action, Component, Mode, Scenario, Service, ServiceList},
-    operations::{self, Batch, Outcome},
+    operations::{self, Batch, Outcome, RemovalMode},
     registry_cleanup::{self, Category as RegistryCategory, RegistryEntry},
     scan::{self, Candidate, Category, Depth, Report, Row, Status},
     space_map as space,
@@ -81,6 +81,13 @@ enum Event {
     Cleaned(Result<Batch, String>),
 }
 
+type RemovalWork =
+    Box<dyn FnOnce(RemovalMode, &AtomicBool, &mpsc::SyncSender<Event>) -> Event + Send>;
+struct PendingRemoval {
+    work: RemovalWork,
+    section: i32,
+}
+
 struct Job {
     stop: Arc<AtomicBool>,
     events: mpsc::Receiver<Event>,
@@ -130,6 +137,8 @@ struct Controller {
     #[cfg(windows)]
     install_cleaned: BTreeSet<usize>,
     pending: Option<Action>,
+    pending_removal: Option<PendingRemoval>,
+    confirmed_permanent: bool,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
     maintenance_notes: Vec<String>,
@@ -160,6 +169,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     });
     match preferences {
         Ok((state, light, retry, exclusions, appearance)) => {
+            window.set_permanent_deletion(state.permanent_deletion().unwrap_or(false));
             controller.state = Some(state);
             controller.exclusions = exclusions;
             window.set_light(light);
@@ -200,6 +210,46 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
 
     let shared = Rc::new(RefCell::new(controller));
     let weak = window.as_weak();
+    let app = shared.clone();
+    let owner = window.as_weak();
+    window.on_set_removal_mode(move |enabled| {
+        let Some(window) = owner.upgrade() else {
+            return;
+        };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || controller.pending_removal.is_some() {
+            return;
+        }
+        if let Some(state) = &controller.state {
+            match state.set_permanent_deletion(enabled) {
+                Ok(()) => {
+                    window.set_permanent_deletion(enabled);
+                    controller.confirmed_permanent = false;
+                }
+                Err(error) => window.set_status(error.to_string().into()),
+            }
+        }
+    });
+    let app = shared.clone();
+    let owner = window.as_weak();
+    window.on_confirm_disposition(move |confirmed| {
+        let Some(window) = owner.upgrade() else {
+            return;
+        };
+        let mut controller = app.borrow_mut();
+        let Some(pending) = controller.pending_removal.take() else {
+            return;
+        };
+        if confirmed
+            && controller.job.is_none()
+            && window.get_section() == pending.section
+            && window.get_permanent_deletion()
+            && window.get_native_profile()
+        {
+            controller.confirmed_permanent = true;
+            controller.run_removal(&window, RemovalMode::Permanent, pending.work);
+        }
+    });
     let weak_controller = Rc::downgrade(&shared);
     shared
         .borrow()
@@ -659,11 +709,9 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 && matches!(window.get_section(), 1 | 2)
                 && window.get_native_profile()
             {
-                ctrl.launch(
-                    &window,
-                    "Переносим файл в корзину…",
-                    move |stop, _| Event::Cleaned(operations::trash_personal_file(&file, stop)),
-                );
+                ctrl.request_removal(&window, (1, file.size()), move |mode, stop, _| {
+                    Event::Cleaned(operations::remove_personal_file(&file, stop, mode))
+                });
             }
         }
     });
@@ -769,21 +817,17 @@ fn bind_privacy(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             return;
         };
         controller.reset_privacy(&window);
-        controller.launch(
-            &window,
-            "Повторно проверяем и переносим следы…",
-            move |stop, _| {
-                Event::PrivacyApplied(privacy::clean(plan, stop).map(|report| {
-                    (
-                        format!(
-                            "В корзине: {}. Очищено параметров реестра: {}. Пропущено: {}.",
-                            report.moved, report.registry_values, report.skipped
-                        ),
-                        report.notes,
-                    )
-                }))
-            },
-        );
+        controller.request_removal(&window, plan.file_totals(), move |mode, stop, _| {
+            Event::PrivacyApplied(privacy::clean(plan, stop, mode).map(|report| {
+                (
+                    format!(
+                        "Обработано файлов: {}. Очищено параметров реестра: {}. Пропущено: {}.",
+                        report.moved, report.registry_values, report.skipped
+                    ),
+                    report.notes,
+                )
+            }))
+        });
     });
 
     let app = shared.clone();
@@ -1047,17 +1091,13 @@ fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         else {
             return;
         };
-        controller.launch(
-            &window,
-            "Повторно проверяем выбранный объект…",
-            move |stop, _| {
-                Event::InstallApplied(
-                    install::clean(review, stop),
-                    install::backups(),
-                    Some(index),
-                )
-            },
-        );
+        controller.request_removal(&window, review.file_totals(), move |mode, stop, _| {
+            Event::InstallApplied(
+                install::clean(review, stop, mode),
+                install::backups(),
+                Some(index),
+            )
+        });
     });
     let app = shared.clone();
     let weak = window.as_weak();
@@ -1237,11 +1277,9 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         let file = review.files.remove(id);
         controller.map_selected = None;
         controller.render_map(&window);
-        controller.launch(
-            &window,
-            "Перепроверяем файл перед переносом…",
-            move |stop, _| Event::MapCleaned(file.clean(stop)),
-        );
+        controller.request_removal(&window, (1, file.bytes()), move |mode, stop, _| {
+            Event::MapCleaned(file.clean(stop, mode))
+        });
     });
 }
 
@@ -1839,15 +1877,23 @@ impl Controller {
             return;
         }
         window.set_cleanup_message("".into());
-        self.launch(
+        self.request_removal(
             window,
-            "Перепроверяем выбранные файлы…",
-            move |stop, send| {
-                Event::Cleaned(operations::clean(&plan, stop, |index, total| {
-                    let _ = send.try_send(Event::Progress(format!(
-                        "Переносим в корзину · {index} / {total}"
-                    )));
-                }))
+            (
+                plan.len(),
+                plan.iter()
+                    .fold(0u64, |sum, file| sum.saturating_add(file.size())),
+            ),
+            move |mode, stop, send| {
+                Event::Cleaned(operations::clean_confirmed(
+                    &plan,
+                    stop,
+                    mode,
+                    |index, total| {
+                        let _ =
+                            send.try_send(Event::Progress(format!("Очистка · {index} / {total}")));
+                    },
+                ))
             },
         );
     }
@@ -1934,6 +1980,36 @@ impl Controller {
         window.set_confirm_title("".into());
     }
 
+    fn request_removal(
+        &mut self,
+        window: &AppWindow,
+        totals: (usize, u64),
+        work: impl FnOnce(RemovalMode, &AtomicBool, &mpsc::SyncSender<Event>) -> Event + Send + 'static,
+    ) {
+        if self.job.is_some() || self.pending_removal.is_some() {
+            return;
+        }
+        if totals.0 == 0 || !window.get_permanent_deletion() {
+            self.run_removal(window, RemovalMode::Trash, Box::new(work));
+        } else if self.confirmed_permanent {
+            self.run_removal(window, RemovalMode::Permanent, Box::new(work));
+        } else {
+            self.pending_removal = Some(PendingRemoval {
+                work: Box::new(work),
+                section: window.get_section(),
+            });
+            window.set_disposition_totals(format!("Файлов: {} · {} Б", totals.0, totals.1).into());
+            window.invoke_show_disposition();
+        }
+    }
+    fn run_removal(&mut self, window: &AppWindow, mode: RemovalMode, work: RemovalWork) {
+        self.launch(
+            window,
+            "Перепроверяем выбранные объекты…",
+            move |stop, send| work(mode, stop, send),
+        );
+    }
+
     fn launch(
         &mut self,
         window: &AppWindow,
@@ -1972,6 +2048,7 @@ impl Controller {
             && window.get_section() != 5
             && self.pending.is_none()
             && self.pending_personal.is_none()
+            && self.pending_removal.is_none()
             && self
                 .last_schedule_poll
                 .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
@@ -2642,9 +2719,13 @@ impl Controller {
             .values()
             .filter(|(outcome, _)| *outcome == Outcome::Moved)
             .count();
+        let deleted = outcomes
+            .values()
+            .filter(|(outcome, _)| *outcome == Outcome::Deleted)
+            .count();
         let first_problem = outcomes
             .values()
-            .find(|(outcome, _)| *outcome != Outcome::Moved)
+            .find(|(outcome, _)| !matches!(outcome, Outcome::Moved | Outcome::Deleted))
             .map(|(_, message)| message.clone());
         let mut can_retry = false;
         if let Some(report) = &mut self.report {
@@ -2658,6 +2739,7 @@ impl Controller {
                     self.marked.remove(&id);
                     let status = match outcome {
                         Outcome::Moved => Status::Moved,
+                        Outcome::Deleted => Status::Deleted,
                         Outcome::Verify => Status::Verify,
                         Outcome::Failed | Outcome::Skipped => Status::Skipped,
                     };
@@ -2666,14 +2748,14 @@ impl Controller {
             }
         }
         let mut summary = format!(
-            "{}В корзине: {moved} · {} · не перенесено: {}",
+            "{}В корзине: {moved} · безвозвратно: {deleted} · {} · пропущено: {}",
             if batch.stopped {
                 "Операция остановлена. "
             } else {
                 ""
             },
             size_text(batch.moved_bytes),
-            attempted - moved,
+            attempted - moved - deleted,
         );
         if let Some(problem) = first_problem {
             summary.push_str(&format!(". {problem}"));
@@ -3162,7 +3244,11 @@ impl Controller {
                 .unwrap_or_default()
                 .into(),
         );
-        window.set_can_protect(!excluded && self.state.is_some() && row.status != Status::Moved);
+        window.set_can_protect(
+            !excluded
+                && self.state.is_some()
+                && !matches!(row.status, Status::Moved | Status::Deleted),
+        );
         window.set_can_unprotect(self.state.is_some() && self.exact_exclusion(&row.path).is_some());
         window.set_can_trash_personal(self.can_trash_personal(row));
     }
@@ -3191,6 +3277,7 @@ fn kind_id(status: Status) -> i32 {
         Status::Protected => 2,
         Status::Skipped => 3,
         Status::Moved => 4,
+        Status::Deleted => 6,
         Status::Verify => 5,
     }
 }
@@ -3264,14 +3351,19 @@ pub(crate) fn raise_window(window: &AppWindow) {
 fn journal_text(entry: &JournalEntry) -> String {
     let caption = match entry.status.as_str() {
         "moved" => "В корзине",
+        "deleted" => "Удалён безвозвратно",
         "skipped" => "Пропущен",
         "failed" => "Ошибка",
         "checked" => "Проверено",
         "pending" | "verify" => "Проверить",
         _ => "Запись",
     };
+    let amount = entry
+        .permanent_bytes
+        .map(|bytes| format!(" · Без корзины · {bytes} Б"))
+        .unwrap_or_default();
     format!(
-        "{caption} · {} UTC\n{}\n{} · {}",
+        "{caption}{amount} · {} UTC\n{}\n{} · {}",
         entry.when, entry.path, entry.rule, entry.message
     )
 }

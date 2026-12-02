@@ -310,8 +310,12 @@ impl ReviewFile {
         self.file.is_personal()
     }
 
-    pub fn clean(self, stop: &AtomicBool) -> Result<operations::Batch, String> {
-        operations::trash_personal_file(&self.file, stop)
+    pub fn clean(
+        self,
+        stop: &AtomicBool,
+        mode: operations::RemovalMode,
+    ) -> Result<operations::Batch, String> {
+        operations::remove_personal_file(&self.file, stop, mode)
     }
 }
 

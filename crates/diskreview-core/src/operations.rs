@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Moved,
+    Deleted,
     Skipped,
     Failed,
     Verify,
@@ -20,9 +21,32 @@ impl Outcome {
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Moved => "moved",
+            Self::Deleted => "deleted",
             Self::Skipped => "skipped",
             Self::Failed => "failed",
             Self::Verify => "verify",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RemovalMode {
+    #[default]
+    Trash,
+    Permanent,
+}
+
+impl RemovalMode {
+    pub(crate) fn remove(self, file: &Candidate) -> io::Result<()> {
+        match self {
+            Self::Trash => crate::recycle::put(file),
+            Self::Permanent => crate::permanent::remove(file),
+        }
+    }
+    fn success(self) -> Outcome {
+        match self {
+            Self::Trash => Outcome::Moved,
+            Self::Permanent => Outcome::Deleted,
         }
     }
 }
@@ -44,6 +68,15 @@ pub struct Batch {
 pub fn clean(
     items: &[Candidate],
     stop: &AtomicBool,
+    progress: impl FnMut(usize, usize),
+) -> Result<Batch, String> {
+    clean_confirmed(items, stop, RemovalMode::Trash, progress)
+}
+
+pub fn clean_confirmed(
+    items: &[Candidate],
+    stop: &AtomicBool,
+    mode: RemovalMode,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<Batch, String> {
     let mut state = State::open().map_err(|error| error.to_string())?;
@@ -59,6 +92,7 @@ pub fn clean(
         &mut state,
         items,
         &sources,
+        mode,
         stop,
         |index, total| {
             progress(index, total);
@@ -77,7 +111,7 @@ pub fn clean(
                 Err(reason) => Err(reason.clone()),
             }
         },
-        crate::recycle::put,
+        |file| mode.remove(file),
     ))
 }
 
@@ -89,7 +123,7 @@ impl PersonalFile {
         self.0.stamp()
     }
 
-    pub(crate) fn size(&self) -> u64 {
+    pub fn size(&self) -> u64 {
         self.0.size()
     }
 
@@ -104,7 +138,11 @@ pub fn prepare_personal_file(path: &Path) -> io::Result<PersonalFile> {
     Ok(PersonalFile(candidate, personal))
 }
 
-pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Batch, String> {
+pub fn remove_personal_file(
+    file: &PersonalFile,
+    stop: &AtomicBool,
+    mode: RemovalMode,
+) -> Result<Batch, String> {
     let mut state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
     if stop.load(Ordering::Relaxed) {
@@ -126,10 +164,11 @@ pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Bat
     let item = process(
         &mut state,
         candidate,
+        mode,
         |exclusions| recheck_personal(file, &exclusions),
-        &mut crate::recycle::put,
+        &mut |file| mode.remove(file),
     );
-    let moved_bytes = if item.outcome == Outcome::Moved {
+    let moved_bytes = if item.outcome == mode.success() {
         candidate.size()
     } else {
         0
@@ -208,6 +247,7 @@ fn execute(
     state: &mut State,
     items: &[Candidate],
     sources: &[Source],
+    mode: RemovalMode,
     stop: &AtomicBool,
     mut progress: impl FnMut(usize, usize) -> Result<(), String>,
     mut move_to_trash: impl FnMut(&Candidate) -> io::Result<()>,
@@ -226,13 +266,14 @@ fn execute(
         let item = process(
             state,
             candidate,
+            mode,
             |mut exclusions| {
                 exclusions.extend(platform::personal_directories());
                 scan::recheck(candidate, sources, &exclusions)
             },
             &mut move_to_trash,
         );
-        if item.outcome == Outcome::Moved {
+        if item.outcome == mode.success() {
             batch.moved_bytes = batch.moved_bytes.saturating_add(candidate.size);
         }
         batch.items.push(item);
@@ -246,6 +287,7 @@ fn execute(
 pub(crate) fn process(
     state: &mut State,
     candidate: &Candidate,
+    mode: RemovalMode,
     recheck: impl FnOnce(Vec<PathBuf>) -> io::Result<()>,
     move_to_trash: &mut impl FnMut(&Candidate) -> io::Result<()>,
 ) -> ItemResult {
@@ -254,7 +296,7 @@ pub(crate) fn process(
         outcome,
         message,
     };
-    let (id, exclusions) = match state.cleanup_intent(candidate) {
+    let (id, exclusions) = match state.cleanup_intent(candidate, mode) {
         Ok(value) => value,
         Err(error) => return result(Outcome::Skipped, error.to_string()),
     };
@@ -266,7 +308,14 @@ pub(crate) fn process(
                 (Ok(()), Err(error))
                     if error.kind() == io::ErrorKind::NotFound && scan::same_parent(candidate) =>
                 {
-                    (Outcome::Moved, "Передано системной корзине.".into())
+                    match mode {
+                        RemovalMode::Trash => {
+                            (Outcome::Moved, "Передано системной корзине.".into())
+                        }
+                        RemovalMode::Permanent => {
+                            (Outcome::Deleted, "Удалено безвозвратно.".into())
+                        }
+                    }
                 }
                 (Err(error), Ok(meta)) if same_entry(candidate, &meta) => {
                     (Outcome::Failed, format!("Файл остался на месте. {error}"))
@@ -319,6 +368,7 @@ mod tests {
         let removed = process(
             &mut state,
             &file.0,
+            RemovalMode::Trash,
             |exclusions| recheck_personal(&file, &exclusions),
             &mut |_| panic!("excluded file cannot reach the trash"),
         );
@@ -329,6 +379,7 @@ mod tests {
         let removed = process(
             &mut state,
             &file.0,
+            RemovalMode::Trash,
             |exclusions| recheck_personal(&file, &exclusions),
             &mut |_| panic!("changed file cannot reach the trash"),
         );
@@ -337,6 +388,7 @@ mod tests {
         let removed = process(
             &mut state,
             &updated.0,
+            RemovalMode::Trash,
             |exclusions| recheck_personal(&updated, &exclusions),
             &mut |file| fs::remove_file(file.path()),
         );
@@ -432,6 +484,7 @@ mod tests {
             &mut state,
             std::slice::from_ref(&candidate),
             &[source],
+            RemovalMode::Trash,
             &AtomicBool::new(false),
             |_, _| Ok(()),
             crate::recycle::put,
@@ -460,6 +513,7 @@ mod tests {
             &mut state,
             std::slice::from_ref(&candidate),
             &[source],
+            RemovalMode::Trash,
             &AtomicBool::new(false),
             |_, _| Ok(()),
             |file| {
@@ -482,6 +536,7 @@ mod tests {
             &mut state,
             std::slice::from_ref(&candidate),
             &[source],
+            RemovalMode::Trash,
             &AtomicBool::new(false),
             |_, _| Ok(()),
             |file| {
@@ -507,6 +562,7 @@ mod tests {
                 &mut state,
                 std::slice::from_ref(&candidate),
                 &[source],
+                RemovalMode::Trash,
                 &AtomicBool::new(false),
                 |_, _| Ok(()),
                 |_| panic!("must stay in place"),
@@ -524,13 +580,16 @@ mod tests {
             &mut state,
             std::slice::from_ref(&candidate),
             &source,
+            RemovalMode::Trash,
             &AtomicBool::new(false),
             |_, _| Ok(()),
             |_| Err(io::Error::other("корзина недоступна")),
         );
         assert_eq!(batch.items[0].outcome, Outcome::Failed);
         assert!(candidate.path.exists());
-        state.cleanup_intent(&candidate).unwrap();
+        state
+            .cleanup_intent(&candidate, RemovalMode::Trash)
+            .unwrap();
         drop(state);
         let mut state = State::open_at(&dir.path().join("state.sqlite3")).unwrap();
         assert_eq!(state.journal().unwrap()[0].status, "pending");
@@ -538,6 +597,7 @@ mod tests {
             &mut state,
             &[candidate],
             &source,
+            RemovalMode::Trash,
             &AtomicBool::new(false),
             |_, _| Ok(()),
             |_| panic!("must not repeat an unknown result"),
@@ -552,6 +612,7 @@ mod tests {
             &mut state,
             std::slice::from_ref(&candidate),
             &[source],
+            RemovalMode::Trash,
             &AtomicBool::new(true),
             |_, _| Ok(()),
             |_| panic!("cancelled batch"),
@@ -572,6 +633,7 @@ mod tests {
             &mut state,
             &items,
             &sources,
+            RemovalMode::Trash,
             &AtomicBool::new(false),
             |index, _| {
                 if index == 1 {
@@ -609,6 +671,7 @@ mod tests {
             &mut state,
             std::slice::from_ref(&candidate),
             &[source],
+            RemovalMode::Trash,
             &AtomicBool::new(false),
             |_, _| Ok(()),
             |_| panic!("root was replaced"),

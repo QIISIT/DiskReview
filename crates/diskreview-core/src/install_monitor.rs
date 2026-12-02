@@ -474,7 +474,20 @@ pub fn prepare(report: &Report, index: usize) -> Option<Review> {
     })
 }
 
-pub fn clean(review: Review, stop: &AtomicBool) -> Result<String, String> {
+impl Review {
+    pub fn file_totals(&self) -> (usize, u64) {
+        match &self.change.target {
+            Target::File(_, Some(stamp)) => (1, stamp.size),
+            _ => (0, 0),
+        }
+    }
+}
+
+pub fn clean(
+    review: Review,
+    stop: &AtomicBool,
+    mode: operations::RemovalMode,
+) -> Result<String, String> {
     if stop.load(Relaxed) {
         return Err("Операция остановлена.".into());
     }
@@ -490,9 +503,12 @@ pub fn clean(review: Review, stop: &AtomicBool) -> Result<String, String> {
             if file.stamp() != expected {
                 return Err("Файл изменился со времени наблюдения.".into());
             }
-            let batch = operations::trash_personal_file(&file, stop)?;
+            let batch = operations::remove_personal_file(&file, stop, mode)?;
             let item = batch.items.first().ok_or("Перенос остановлен.")?;
-            if item.outcome != operations::Outcome::Moved {
+            if !matches!(
+                item.outcome,
+                operations::Outcome::Moved | operations::Outcome::Deleted
+            ) {
                 return Err(item.message.clone());
             }
             Ok(item.message.clone())

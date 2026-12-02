@@ -312,28 +312,13 @@ fn read_policy(path: &Path) -> io::Result<RecyclePolicy> {
 }
 
 #[cfg(target_os = "windows")]
-fn recycle_item(candidate: &Candidate) -> io::Result<()> {
+pub(crate) fn pin_parents(path: &Path) -> io::Result<Vec<std::fs::File>> {
     use std::fs::OpenOptions;
-    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-    use windows::Win32::UI::Shell::{
-        BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT,
-        SHCreateItemFromParsingName, SHGetKnownFolderItem, TSF_DELETE_RECYCLE_IF_POSSIBLE,
-    };
-    use windows::core::PCWSTR;
-
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() }
-        }
-    }
-    let path = candidate.path();
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("Папка файла недоступна."))?;
@@ -358,6 +343,27 @@ fn recycle_item(candidate: &Candidate) -> io::Result<()> {
         }
         pinned.push(handle);
     }
+    Ok(pinned)
+}
+
+#[cfg(windows)]
+fn recycle_item(candidate: &Candidate) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::{
+        BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT,
+        SHCreateItemFromParsingName, SHGetKnownFolderItem, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    };
+    use windows::core::PCWSTR;
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    let path = candidate.path();
+    let _pinned = pin_parents(path)?;
     let name: Vec<u16> = path
         .as_os_str()
         .encode_wide()
@@ -771,7 +777,8 @@ mod windows_policy {
     #[test]
     fn registry_nuke_and_zero_capacity_keep_the_file() {
         let _lock = windows_test_lock();
-        let dir = crate::platform::test_tempdir();
+        let dir =
+            crate::platform::test_tempdir_in(directories::BaseDirs::new().unwrap().home_dir());
         let path = dir.path().join("ordinary.tmp");
         fs::write(&path, b"keep").unwrap();
 
@@ -781,6 +788,11 @@ mod windows_policy {
             let error = put(&candidate).unwrap_err();
             assert_eq!(fs::read(&path).unwrap(), b"keep");
             assert!(error.to_string().contains("отключена"), "{error}");
+            crate::operations::RemovalMode::Permanent
+                .remove(&candidate)
+                .unwrap();
+            assert!(!path.exists());
+            fs::write(&path, b"keep").unwrap();
         }
         {
             let _enable = DwordGuard::set(&path, "NukeOnDelete", 0);

@@ -9,6 +9,7 @@ pub mod install_monitor;
 pub mod inventory;
 pub mod maintenance;
 pub mod operations;
+mod permanent;
 mod platform;
 #[cfg(windows)]
 pub mod privacy;
