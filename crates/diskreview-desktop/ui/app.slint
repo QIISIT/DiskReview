@@ -8,6 +8,7 @@ import { StartupManager, StartupRow } from "startup.slint";
 export { StartupRow }
 import { LeftoverRow, LeftoverReview } from "leftovers.slint";
 export { LeftoverRow }
+import { PrivacyView } from "privacy.slint";
 import { ScanSchedule } from "schedule.slint";
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
@@ -211,6 +212,14 @@ export component AppWindow inherits Window {
     in property <string> cleanup-message;
     in-out property <bool> cleanup-files;
     in property <[CleanupCategoryRow]> cleanup-categories;
+    in property <[string]> privacy-rows;
+    in property <[string]> privacy-notes;
+    in property <[string]> privacy-backups;
+    in property <string> privacy-status;
+    callback privacy_scan(bool, bool, bool, bool, bool, bool);
+    callback privacy_reset();
+    callback privacy_apply();
+    callback privacy_restore(int);
     in property <[RegistryRow]> registry-rows;
     in property <string> registry-message: "Проверку можно запустить здесь или из глубокой очистки.";
     in property <[string]> registry-backups;
@@ -352,7 +361,7 @@ export component AppWindow inherits Window {
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
-                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : "Журнал";
+                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : root.section == 11 ? "Следы активности" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
@@ -476,6 +485,10 @@ export component AppWindow inherits Window {
                         Action { label: "Категории"; active: !root.cleanup-files; clicked => { root.cleanup-files = false; } }
                         Action { label: "Файлы"; active: root.cleanup-files; clicked => { root.cleanup-files = true; } }
                         Rectangle { horizontal-stretch: 1; }
+                        if root.native-windows : Action {
+                            label: "Следы активности"; enabled: !root.busy;
+                            clicked => { root.section_requested(11); }
+                        }
                         if root.native-windows : Action {
                             label: root.registry-total > 0 ? "Реестр (" + root.registry-total + ")" : "Реестр";
                             enabled: !root.busy; clicked => { root.section_requested(9); }
@@ -858,6 +871,19 @@ export component AppWindow inherits Window {
                     entries: root.leftover-entries;
                     back => { root.section_requested(6); }
                     open(id) => { root.leftover_location(id); }
+                }
+
+                if root.section == 11 && root.native-windows : PrivacyView {
+                    vertical-stretch: 1;
+                    rows: root.privacy-rows; notes: root.privacy-notes; backups: root.privacy-backups;
+                    status: root.privacy-status; busy: root.busy;
+                    back => { root.section_requested(1); }
+                    scan(recent, jumps, explorer, thumbs, history, cookies) => {
+                        root.privacy_scan(recent, jumps, explorer, thumbs, history, cookies);
+                    }
+                    reset => { root.privacy_reset(); }
+                    apply => { root.privacy_apply(); }
+                    restore(index) => { root.privacy_restore(index); }
                 }
 
                 if root.section == 9 && root.native-windows : RegistryCleanup {

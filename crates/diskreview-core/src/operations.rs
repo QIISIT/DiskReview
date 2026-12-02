@@ -147,7 +147,7 @@ fn recheck_personal(file: &PersonalFile, exclusions: &[PathBuf]) -> io::Result<(
     Ok(())
 }
 
-fn ensure_cache_apps_closed(apps: &BTreeSet<&str>) -> Result<(), String> {
+pub(crate) fn ensure_cache_apps_closed(apps: &BTreeSet<&str>) -> Result<(), String> {
     let running = running_cache_apps(apps)?;
     if running.is_empty() {
         return Ok(());
@@ -234,7 +234,7 @@ fn execute(
     batch
 }
 
-fn process(
+pub(crate) fn process(
     state: &mut State,
     candidate: &Candidate,
     recheck: impl FnOnce(Vec<PathBuf>) -> io::Result<()>,

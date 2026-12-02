@@ -161,7 +161,7 @@ pub fn include_custom(
     }
 }
 
-fn profiles(root: &Path, matches_name: impl Fn(&str) -> bool) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn profiles(root: &Path, matches_name: impl Fn(&str) -> bool) -> io::Result<Vec<PathBuf>> {
     checked_directory(root)?;
     let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(root)?.enumerate() {
