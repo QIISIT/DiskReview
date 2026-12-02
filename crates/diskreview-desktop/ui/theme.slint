@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { ComboBox, SpinBox } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
@@ -166,20 +167,20 @@ export component ThemeSettings inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         Action {
-            label: "Основной цвет";
+            label: Locale.text("Основной цвет");
             active: !root.edit-background;
             clicked => { root.edit-background = false; }
         }
         Action {
-            label: "Фон";
+            label: Locale.text("Фон");
             active: root.edit-background;
             clicked => { root.edit-background = true; }
         }
         Rectangle { horizontal-stretch: 1; }
         mode := ComboBox {
             horizontal-stretch: 0;
-            accessible-label: "Режим фона";
-            model: ["Обычный", "Затемнённый"];
+            accessible-label: Locale.text("Режим фона");
+            model: [Locale.text("Обычный"), Locale.text("Затемнённый")];
             current-index: root.dim-background ? 1 : 0;
         }
     }
@@ -203,7 +204,7 @@ export component ThemeSettings inherits VerticalLayout {
             padding: 10px;
             spacing: 12px;
             Text {
-                text: "Предпросмотр";
+                text: Locale.text("Предпросмотр");
                 color: Colors.foreground(root.preview-background);
                 vertical-alignment: center;
             }
@@ -213,14 +214,14 @@ export component ThemeSettings inherits VerticalLayout {
                 height: 35px;
                 background: root.draft-accent;
                 border-radius: 6px;
-                Text { text: "Акцент"; color: Colors.foreground(root.draft-accent); horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: Locale.text("Акцент"); color: Colors.foreground(root.draft-accent); horizontal-alignment: center; vertical-alignment: center; }
             }
         }
     }
     HorizontalLayout {
         spacing: 8px;
         Action {
-            label: "Сбросить цвета";
+            label: Locale.text("Сбросить цвета");
             clicked => {
                 if root.reset() {
                     root.draft-accent = root.current-accent;
@@ -231,7 +232,7 @@ export component ThemeSettings inherits VerticalLayout {
         }
         Rectangle { horizontal-stretch: 1; }
         Action {
-            label: "Применить";
+            label: Locale.text("Применить");
             primary: true;
             clicked => { root.apply(root.draft-accent, root.draft-background, mode.current-index == 1); }
         }

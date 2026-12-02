@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { CheckBox, ComboBox, ListView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 import { ConfirmAction } from "system-views.slint";
@@ -20,12 +21,12 @@ export component PrivacyView inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         Action {
-            label: "К очистке"; enabled: !root.busy;
+            label: Locale.text("К очистке"); enabled: !root.busy;
             clicked => { root.back(); }
         }
         Rectangle { horizontal-stretch: 1; }
         Action {
-            label: "Проверить выбранное";
+            label: Locale.text("Проверить выбранное");
             enabled: !root.busy && root.confirmation < 0 &&
                 (recent.checked || jumps.checked || explorer.checked || thumbs.checked || history.checked || cookies.checked);
             clicked => { root.scan(recent.checked, jumps.checked, explorer.checked, thumbs.checked, history.checked, cookies.checked); }
@@ -35,22 +36,22 @@ export component PrivacyView inherits VerticalLayout {
         spacing: 12px;
         VerticalLayout {
             horizontal-stretch: 1;
-            recent := CheckBox { text: "Недавние файлы"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
-            jumps := CheckBox { text: "Списки переходов"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
-            explorer := CheckBox { text: "История Проводника и «Выполнить»"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            recent := CheckBox { text: Locale.text("Недавние файлы"); enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            jumps := CheckBox { text: Locale.text("Списки переходов"); enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            explorer := CheckBox { text: Locale.text("История Проводника и «Выполнить»"); enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
         }
         VerticalLayout {
             horizontal-stretch: 1;
-            thumbs := CheckBox { text: "Кэш эскизов"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
-            history := CheckBox { text: "История браузеров"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
-            cookies := CheckBox { text: "Cookies браузеров"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            thumbs := CheckBox { text: Locale.text("Кэш эскизов"); enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            history := CheckBox { text: Locale.text("История браузеров"); enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            cookies := CheckBox { text: Locale.text("Cookies браузеров"); enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
         }
     }
     if jumps.checked || history.checked || cookies.checked : Text {
-        text: (jumps.checked ? "Списки переходов могут содержать закреплённые элементы. " : "") +
-            (history.checked ? "Очистка истории Chromium также сбросит список загрузок. " : "") +
-            (cookies.checked ? "После очистки cookies может потребоваться снова войти на сайты. " : "") +
-            ((history.checked || cookies.checked) ? "Перед проверкой полностью закройте браузеры." : "");
+        text: (jumps.checked ? Locale.text("Списки переходов могут содержать закреплённые элементы. ") : "") +
+            (history.checked ? Locale.text("Очистка истории Chromium также сбросит список загрузок. ") : "") +
+            (cookies.checked ? Locale.text("После очистки cookies может потребоваться снова войти на сайты. ") : "") +
+            ((history.checked || cookies.checked) ? Locale.text("Перед проверкой полностью закройте браузеры.") : "");
         wrap: word-wrap;
         color: Colors.ink;
     }
@@ -71,24 +72,24 @@ export component PrivacyView inherits VerticalLayout {
             current-index <=> root.backup-index;
         }
         if root.backups.length > 0 : Action {
-            label: "Восстановить реестр…";
+            label: Locale.text("Восстановить реестр…");
             enabled: !root.busy && root.confirmation < 0 && root.backup-index >= 0;
             clicked => { root.confirmation = 1; }
         }
         Rectangle { horizontal-stretch: 1; }
         Action {
-            label: "Очистить проверенное…";
+            label: Locale.text("Очистить проверенное…");
             enabled: !root.busy && root.rows.length > 0 && root.confirmation < 0;
             clicked => { root.confirmation = 0; }
         }
     }
     property <int> backup-index: 0;
     if root.confirmation >= 0 : ConfirmAction {
-        heading: root.confirmation == 0 ? "Очистить выбранные следы?" : "Восстановить историю в реестре?";
+        heading: root.confirmation == 0 ? Locale.text("Очистить выбранные следы?") : Locale.text("Восстановить историю в реестре?");
         detail: root.confirmation == 0 ?
-            root.permanent-deletion ? "Файлы будут удалены безвозвратно. Для реестра будет создана копия." : "Проверенные файлы будут перенесены в корзину. Параметры реестра будут скопированы перед очисткой." :
-            "Параметры будут восстановлены из выбранной копии, если Windows ещё не создала новую историю.";
-        confirm-label: root.confirmation == 0 ? "Подтвердить очистку" : "Подтвердить восстановление";
+            root.permanent-deletion ? Locale.text("Файлы будут удалены безвозвратно. Для реестра будет создана копия.") : Locale.text("Проверенные файлы будут перенесены в корзину. Параметры реестра будут скопированы перед очисткой.") :
+            Locale.text("Параметры будут восстановлены из выбранной копии, если Windows ещё не создала новую историю.");
+        confirm-label: root.confirmation == 0 ? Locale.text("Подтвердить очистку") : Locale.text("Подтвердить восстановление");
         enabled: !root.busy;
         confirmed => {
             if (root.confirmation == 0) { root.apply(); }

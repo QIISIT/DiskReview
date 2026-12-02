@@ -10,7 +10,11 @@ use zbus::zvariant::{ObjectPath, Value};
 
 const ITEM: &str = "/StatusNotifierItem";
 const MENU: &str = "/Menu";
-const MENU_LABELS: [(i32, &str); 3] = [(1, "Open DiskReview"), (2, "Run check now"), (3, "Quit")];
+const MENU_LABELS: [(i32, &str); 3] = [
+    (1, "Открыть DiskReview"),
+    (2, "Проверить сейчас"),
+    (3, "Выход"),
+];
 
 struct Item(Sender<Action>);
 
@@ -67,7 +71,7 @@ fn menu_properties(id: i32) -> Properties {
         .iter()
         .find(|&&(item, _)| item == id)
         .map_or_else(HashMap::new, |&(_, label)| {
-            HashMap::from([("label", Value::from(label))])
+            HashMap::from([("label", Value::from(diskreview_core::i18n::text(label)))])
         })
 }
 

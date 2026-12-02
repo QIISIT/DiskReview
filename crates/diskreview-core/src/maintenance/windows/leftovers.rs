@@ -53,14 +53,14 @@ impl RegistryLocation {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
                 _ => {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(crate::i18n::text(
                         "В пути реестра обнаружено перенаправление.",
-                    ));
+                    )));
                 }
             }
             key = Some(candidate);
         }
-        key.ok_or_else(|| io::Error::other("Раздел реестра недоступен."))
+        key.ok_or_else(|| io::Error::other(crate::i18n::text("Раздел реестра недоступен.")))
     }
 
     fn item(&self) -> io::Result<Option<Leftover>> {
@@ -75,9 +75,9 @@ impl RegistryLocation {
                     return Ok(None);
                 }
                 let view = if self.view == KEY_WOW64_32KEY {
-                    "32 бита"
+                    crate::i18n::text("32 бита")
                 } else {
-                    "64 бита"
+                    crate::i18n::text("64 бита")
                 };
                 Ok(Some(Leftover::Registry(format!(
                     "{}\\{} ({view})",
@@ -154,8 +154,9 @@ impl ReviewPlan {
             plan.remember_folder(folder.to_owned());
         }
         if plan.folders.is_empty() {
-            plan.notes
-                .push("Установщик не предоставил проверяемую папку программы.".into());
+            plan.notes.push(
+                crate::i18n::text("Установщик не предоставил проверяемую папку программы.").into(),
+            );
         } else if let Some(name) = product.image.file_name().and_then(|name| name.to_str())
             && safe_component(name)
             && plan
@@ -238,7 +239,7 @@ impl ReviewPlan {
                     entries.push(Leftover::Folder(folder));
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Ok(_) | Err(_) => self.notes.push(format!(
+                Ok(_) | Err(_) => self.notes.push(localized_format!(
                     "Не удалось проверить папку «{}».",
                     folder.display()
                 )),
@@ -248,7 +249,7 @@ impl ReviewPlan {
             match entry.item() {
                 Ok(Some(item)) => entries.push(item),
                 Ok(None) => {}
-                Err(_) => self.notes.push(format!(
+                Err(_) => self.notes.push(localized_format!(
                     "Не удалось проверить раздел «{}\\{}».",
                     entry.hive.label(),
                     entry.path

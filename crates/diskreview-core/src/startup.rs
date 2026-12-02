@@ -101,17 +101,22 @@ pub struct Report {
 pub fn scan() -> Report {
     let mut report = Report::default();
     for (key, flags, location, editable) in [
-        (HKEY_CURRENT_USER, 0, "Run · текущий пользователь", true),
+        (
+            HKEY_CURRENT_USER,
+            0,
+            crate::i18n::text("Run · текущий пользователь"),
+            true,
+        ),
         (
             HKEY_LOCAL_MACHINE,
             KEY_WOW64_64KEY,
-            "Run · компьютер (64 бита)",
+            crate::i18n::text("Run · компьютер (64 бита)"),
             false,
         ),
         (
             HKEY_LOCAL_MACHINE,
             KEY_WOW64_32KEY,
-            "Run · компьютер (32 бита)",
+            crate::i18n::text("Run · компьютер (32 бита)"),
             false,
         ),
     ] {
@@ -132,14 +137,17 @@ pub fn scan() -> Report {
     match tasks::scan() {
         Ok(tasks) => report.entries.extend(tasks.into_iter().map(|task| Entry {
             name: task.name.clone(),
-            location: "Планировщик заданий".into(),
+            location: crate::i18n::text("Планировщик заданий").into(),
             target: format!("{}{}", task.path, task.name),
             editable: task.editable,
             enabled: task.enabled,
             delay: task.delay.clone(),
             source: Source::Task(task),
         })),
-        Err(error) => report.notes.push(format!("Планировщик заданий: {error}")),
+        Err(error) => report.notes.push(localized_format!(
+            "Планировщик заданий: {error}",
+            error = error
+        )),
     }
     report.entries.sort_unstable_by(|a, b| {
         a.location
@@ -148,7 +156,9 @@ pub fn scan() -> Report {
     });
     match directory().and_then(|path| list_backups(&path)) {
         Ok(backups) => report.backups = backups,
-        Err(error) => report.notes.push(format!("Резервные копии: {error}")),
+        Err(error) => report
+            .notes
+            .push(localized_format!("Резервные копии: {error}", error = error)),
     }
     report
 }
@@ -158,7 +168,7 @@ fn run_parent(root: &RegKey) -> io::Result<RegKey> {
     for part in RUN_PARENT.split('\\') {
         result = Some(open_physical(result.as_ref().unwrap_or(root), part)?);
     }
-    result.ok_or_else(|| io::Error::other("Раздел Run недоступен."))
+    result.ok_or_else(|| io::Error::other(crate::i18n::text("Раздел Run недоступен.")))
 }
 
 fn read_run(
@@ -241,9 +251,9 @@ fn read_folder(folder: &Path, editable: bool, entries: &mut Vec<Entry>) -> io::R
         let can_edit = editable && shortcut(&name);
         entries.push(Entry {
             location: if editable {
-                "Папка автозапуска пользователя"
+                crate::i18n::text("Папка автозапуска пользователя")
             } else {
-                "Общая папка автозапуска"
+                crate::i18n::text("Общая папка автозапуска")
             }
             .into(),
             target: file.path().display().to_string(),
@@ -300,7 +310,8 @@ fn stamp(path: &Path) -> io::Result<Stamp> {
 }
 
 fn directory() -> io::Result<PathBuf> {
-    let base = BaseDirs::new().ok_or_else(|| io::Error::other("Профиль недоступен."))?;
+    let base = BaseDirs::new()
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Профиль недоступен.")))?;
     let data = base.data_local_dir();
     platform::checked_directory(data)?;
     Ok(data.join("DiskReview").join("startup-backups"))
@@ -340,12 +351,16 @@ fn save(directory: &Path, name: &str, previous: Previous) -> io::Result<PathBuf>
 fn load(path: &Path) -> io::Result<Backup> {
     let meta = path.symlink_metadata()?;
     if !meta.is_file() || platform::special(&meta) || meta.len() > MAX_BACKUP {
-        return Err(io::Error::other("Копия автозапуска недоступна."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Копия автозапуска недоступна.",
+        )));
     }
     let file = platform::open_file(path)?;
     let backup: Backup = serde_json::from_reader(file.take(MAX_BACKUP))?;
     if backup.version != 1 {
-        return Err(io::Error::other("Формат копии не поддерживается."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Формат копии не поддерживается.",
+        )));
     }
     Ok(backup)
 }
@@ -385,11 +400,13 @@ fn list_backups(directory: &Path) -> io::Result<Vec<Undo>> {
 }
 
 fn changed() -> io::Error {
-    io::Error::other("Запись изменилась после проверки или её место уже занято.")
+    io::Error::other(crate::i18n::text(
+        "Запись изменилась после проверки или её место уже занято.",
+    ))
 }
 
 fn blocked() -> io::Error {
-    io::Error::other("Действие для этой записи недоступно.")
+    io::Error::other(crate::i18n::text("Действие для этой записи недоступно."))
 }
 
 pub fn apply(entry: &Entry, change: Change) -> Result<(), String> {

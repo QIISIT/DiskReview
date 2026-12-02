@@ -41,7 +41,7 @@ pub fn explorer() -> io::Result<PathBuf> {
     let system = system_dir()?;
     Ok(system
         .parent()
-        .ok_or_else(|| io::Error::other("папка Windows недоступна"))?
+        .ok_or_else(|| io::Error::other(crate::i18n::text("папка Windows недоступна")))?
         .join("explorer.exe"))
 }
 
@@ -50,7 +50,7 @@ fn system_settings(uri: &str) -> Result<String, String> {
         .arg(uri)
         .spawn()
         .map_err(|error| error.to_string())?;
-    Ok("Открыты системные настройки Windows.".into())
+    Ok(crate::i18n::text("Открыты системные настройки Windows.").into())
 }
 
 pub fn expand(value: &str) -> String {
@@ -105,20 +105,22 @@ pub fn powershell(
         {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(io::Error::other("чтение данных Windows остановлено"));
+            return Err(io::Error::other(crate::i18n::text(
+                "чтение данных Windows остановлено",
+            )));
         }
         thread::sleep(Duration::from_millis(100));
     };
     let out = stdout
         .join()
-        .map_err(|_| io::Error::other("ошибка чтения ответа Windows"))??;
+        .map_err(|_| io::Error::other(crate::i18n::text("ошибка чтения ответа Windows")))??;
     let error = stderr
         .join()
-        .map_err(|_| io::Error::other("ошибка чтения ответа Windows"))??;
+        .map_err(|_| io::Error::other(crate::i18n::text("ошибка чтения ответа Windows")))??;
     if status.success() {
         Ok(out)
     } else {
-        Err(io::Error::other(format!(
+        Err(io::Error::other(localized_format!(
             "Код {}. {}",
             status.code().unwrap_or(-1),
             error
@@ -172,7 +174,9 @@ impl ServiceLock {
             unsafe {
                 CloseHandle(handle);
             }
-            return Err("Другой экземпляр DiskReview меняет режим службы.".into());
+            return Err(
+                crate::i18n::text("Другой экземпляр DiskReview меняет режим службы.").into(),
+            );
         }
         Ok(Self(handle))
     }
@@ -196,7 +200,10 @@ fn set_mode(service: Service, mode: Mode) -> Result<(), String> {
     if code == 0 {
         Ok(())
     } else {
-        Err(format!("Windows отклонила изменение службы (код {code})."))
+        Err(localized_format!(
+            "Windows отклонила изменение службы (код {code}).",
+            code = code
+        ))
     }
 }
 
@@ -206,9 +213,9 @@ pub(crate) fn run_elevated(command: &Path, args: &OsStr) -> Result<u32, String> 
 
     let file = wide(command.as_os_str());
     let args = wide(args);
-    let directory = command
-        .parent()
-        .ok_or("Папка системного инструмента недоступна.")?;
+    let directory = command.parent().ok_or(crate::i18n::text(
+        "Папка системного инструмента недоступна.",
+    ))?;
     let directory = wide(directory.as_os_str());
     let mut execute = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -222,14 +229,14 @@ pub(crate) fn run_elevated(command: &Path, args: &OsStr) -> Result<u32, String> 
     };
     unsafe { ShellExecuteExW(&mut execute) }.map_err(|error| {
         if error.code().0 as u32 == 0x800704c7 {
-            "Запрос прав администратора отменён.".into()
+            crate::i18n::text("Запрос прав администратора отменён.").into()
         } else {
             error.to_string()
         }
     })?;
     let handle = execute.hProcess.0;
     if handle.is_null() {
-        return Err("Windows не вернула результат запуска.".into());
+        return Err(crate::i18n::text("Windows не вернула результат запуска.").into());
     }
     let code = unsafe {
         use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE};
@@ -247,7 +254,7 @@ fn system_command(exe: &Path, arg: Option<&str>) -> Result<String, String> {
         .args(arg)
         .spawn()
         .map_err(|error| error.to_string())?;
-    Ok("Открыт системный инструмент Windows.".into())
+    Ok(crate::i18n::text("Открыт системный инструмент Windows.").into())
 }
 
 #[derive(Debug)]
@@ -290,7 +297,7 @@ pub fn perform(
 ) -> Result<Outcome, Failure> {
     if stop.load(Ordering::Relaxed) {
         return Ok(Outcome {
-            message: "Операция отменена до запуска.".into(),
+            message: crate::i18n::text("Операция отменена до запуска.").into(),
             leftovers: None,
         });
     }
@@ -298,9 +305,11 @@ pub fn perform(
         Action::Service { service, restore } => {
             let _lock = ServiceLock::acquire()?;
             if !restore && service == Service::DevicePush && !device_push_available() {
-                return Err("Сначала подтвердите отключение DiagTrack."
-                    .to_owned()
-                    .into());
+                return Err(
+                    crate::i18n::text("Сначала подтвердите отключение DiagTrack.")
+                        .to_owned()
+                        .into(),
+                );
             }
             let state = State::open().map_err(|error| error.to_string())?;
             let mode = super::edit_service(
@@ -310,7 +319,7 @@ pub fn perform(
                 || service_mode(service.key()),
                 |mode| set_mode(service, mode),
             )?;
-            Ok(format!(
+            Ok(localized_format!(
                 "{} · {}. Режим действует при следующем запуске службы.",
                 service.key(),
                 mode.label()

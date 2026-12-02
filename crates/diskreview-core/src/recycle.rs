@@ -20,12 +20,14 @@ pub(crate) struct RecyclePolicy {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn recycle_decision(file_size: u64, policy: RecyclePolicy) -> Result<(), &'static str> {
     if policy.nuke {
-        return Err("Корзина для этого диска отключена. Файл не удалён.");
+        return Err(crate::i18n::text(
+            "Корзина для этого диска отключена. Файл не удалён.",
+        ));
     }
     if policy.max_bytes.is_some_and(|max| file_size > max) {
-        return Err(
+        return Err(crate::i18n::text(
             "Файл больше предела корзины. Он не удалён, чтобы система не стёрла его безвозвратно.",
-        );
+        ));
     }
     Ok(())
 }
@@ -59,23 +61,26 @@ fn put_with(
         let message = String::from_utf8_lossy(&result.stderr);
         let message = message.trim();
         return Err(io::Error::other(if message.is_empty() {
-            "Корзина не приняла файл. Он оставлен на месте.".into()
+            crate::i18n::text("Корзина не приняла файл. Он оставлен на месте.").into()
         } else {
-            format!("Корзина не приняла файл. Он оставлен на месте. {message}")
+            localized_format!(
+                "Корзина не приняла файл. Он оставлен на месте. {message}",
+                message = message
+            )
         }));
     }
     if !newly_trashed(path, size, &roots, &before) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Файл не найден в корзине. Удаление без корзины не выполняется.",
-        ));
+        )));
     }
     if path
         .symlink_metadata()
         .is_ok_and(|meta| meta.is_file() || crate::platform::special(&meta))
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Файл остался на месте. Корзина не забрала его.",
-        ));
+        )));
     }
     Ok(())
 }
@@ -107,7 +112,7 @@ fn foreign_mount(path: &Path) -> Option<PathBuf> {
     let file_dev = fs::metadata(path)
         .or_else(|_| {
             path.parent()
-                .ok_or(io::Error::other("нет папки"))?
+                .ok_or(io::Error::other(crate::i18n::text("нет папки")))?
                 .metadata()
         })
         .ok()?
@@ -276,8 +281,11 @@ fn read_policy(path: &Path) -> io::Result<RecyclePolicy> {
         match read {
             Ok(value) => Ok(Some(value)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(io::Error::other(format!(
-                r"Не удалось прочитать настройку корзины {path}\{name}. {error}"
+            Err(error) => Err(io::Error::other(localized_format!(
+                r"Не удалось прочитать настройку корзины {path}\{name}. {error}",
+                path = path,
+                name = name,
+                error = error
             ))),
         }
     }
@@ -321,7 +329,7 @@ pub(crate) fn pin_parents(path: &Path) -> io::Result<Vec<std::fs::File>> {
     };
     let parent = path
         .parent()
-        .ok_or_else(|| io::Error::other("Папка файла недоступна."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Папка файла недоступна.")))?;
     let mut pinned = Vec::new();
     // Keep every directory in the absolute path open without delete sharing.
     // Open top-down and inspect handles, so parents cannot be exchanged for junctions.
@@ -339,7 +347,9 @@ pub(crate) fn pin_parents(path: &Path) -> io::Result<Vec<std::fs::File>> {
             .open(dir)?;
         let meta = handle.metadata()?;
         if !meta.is_dir() || platform::special(&meta) {
-            return Err(io::Error::other("Путь содержит перенаправление."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Путь содержит перенаправление.",
+            )));
         }
         pinned.push(handle);
     }
@@ -384,7 +394,9 @@ fn recycle_item(candidate: &Candidate) -> io::Result<()> {
         let item: IShellItem =
             SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).map_err(io::Error::other)?;
         if !scan::same_location(path, &shell_file_path(&item)?) {
-            return Err(io::Error::other("Проводник указал другой исходный путь."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Проводник указал другой исходный путь.",
+            )));
         }
         let bin: IShellItem =
             SHGetKnownFolderItem(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, None)
@@ -406,9 +418,9 @@ fn recycle_item(candidate: &Candidate) -> io::Result<()> {
         verify_windows_entry(path, candidate.size(), original_id, &destination)?;
         if !matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
         {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Исходный путь остался доступен после переноса.",
-            ));
+            )));
         }
     }
     Ok(())
@@ -426,7 +438,9 @@ fn shell_file_path(item: &windows::Win32::UI::Shell::IShellItem) -> io::Result<P
             .GetDisplayName(SIGDN_FILESYSPATH)
             .map_err(io::Error::other)?;
         if display.is_null() {
-            return Err(io::Error::other("Проводник не вернул файловый путь."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Проводник не вернул файловый путь.",
+            )));
         }
         let path = PathBuf::from(OsString::from_wide(display.as_wide()));
         CoTaskMemFree(Some(display.0.cast()));
@@ -445,7 +459,11 @@ fn verify_windows_entry(
     use std::io::Read;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-    let unproven = || io::Error::other("Не подтверждена запись корзины для этого файла.");
+    let unproven = || {
+        io::Error::other(crate::i18n::text(
+            "Не подтверждена запись корзины для этого файла.",
+        ))
+    };
     let recycle_root = volume_root(original).join("$Recycle.Bin");
     let user_bin = destination.parent().ok_or_else(unproven)?;
     if !user_bin
@@ -456,9 +474,9 @@ fn verify_windows_entry(
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("S-1-"))
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Проводник вернул путь вне корзины исходного диска.",
-        ));
+        )));
     }
     for directory in [recycle_root.as_path(), user_bin] {
         let meta = directory.symlink_metadata()?;
@@ -473,9 +491,9 @@ fn verify_windows_entry(
         || metadata.len() != size
         || platform::identity(&payload, &metadata)? != original_id
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Данные корзины не совпали с исходным файлом.",
-        ));
+        )));
     }
     let mut info_name: Vec<_> = destination
         .file_name()
@@ -483,9 +501,9 @@ fn verify_windows_entry(
         .encode_wide()
         .collect();
     if info_name.len() <= 2 || info_name[..2] != [u16::from(b'$'), u16::from(b'R')] {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "У записи корзины нет парного имени метаданных.",
-        ));
+        )));
     }
     info_name[1] = u16::from(b'I');
     let info_path = user_bin.join(OsString::from_wide(&info_name));
@@ -499,9 +517,9 @@ fn verify_windows_entry(
     let (recorded_size, recorded_path) = windows_info(&bytes).ok_or_else(unproven)?;
     let recorded_path = PathBuf::from(OsString::from_wide(&recorded_path));
     if recorded_size != size || !scan::same_location(&recorded_path, original) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Исходный путь или размер в метаданных корзины не совпали.",
-        ));
+        )));
     }
     Ok(())
 }

@@ -26,6 +26,15 @@ fn powershell(script: &str) -> io::Result<Command> {
 
 pub(super) fn run(actions: Sender<Action>, _stop: Receiver<()>) -> io::Result<()> {
     let mut child = powershell(include_str!("notification-area.ps1"))?
+        .env(
+            "DISKREVIEW_TRAY_OPEN",
+            diskreview_core::i18n::text("Открыть DiskReview"),
+        )
+        .env(
+            "DISKREVIEW_TRAY_SCAN",
+            diskreview_core::i18n::text("Проверить сейчас"),
+        )
+        .env("DISKREVIEW_TRAY_QUIT", diskreview_core::i18n::text("Выход"))
         .env("DISKREVIEW_PARENT_PID", std::process::id().to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

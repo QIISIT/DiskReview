@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 import { ConfirmAction } from "system-views.slint";
@@ -50,18 +51,18 @@ export component FolderMap inherits VerticalLayout {
     if !root.reviewing : HorizontalLayout {
         spacing: 6px;
         LineEdit {
-            placeholder-text: "Абсолютный путь к папке профиля";
+            placeholder-text: Locale.text("Абсолютный путь к папке профиля");
             enabled: !root.busy; horizontal-stretch: 1; text <=> root.path;
             accepted => { if (!root.busy && self.text != "") { root.scan(self.text); } }
         }
-        Action { label: "Построить карту"; enabled: !root.busy && root.path != ""; clicked => { root.scan(root.path); } }
+        Action { label: Locale.text("Построить карту"); enabled: !root.busy && root.path != ""; clicked => { root.scan(root.path); } }
     }
     if !root.reviewing && root.current != "" : HorizontalLayout {
         spacing: 6px;
-        Action { label: "Вверх"; enabled: !root.busy && root.can-up; clicked => { root.navigate(0); } }
+        Action { label: Locale.text("Вверх"); enabled: !root.busy && root.can-up; clicked => { root.navigate(0); } }
         Text { text: root.current; horizontal-stretch: 1; color: Colors.ink; overflow: elide; vertical-alignment: center; }
     }
-    if root.reviewing : Action { label: "К карте"; enabled: !root.busy; clicked => { root.confirm = false; root.back(); } }
+    if root.reviewing : Action { label: Locale.text("К карте"); enabled: !root.busy; clicked => { root.confirm = false; root.back(); } }
     Text { text: root.status; color: Colors.mute; wrap: word-wrap; }
     if !root.reviewing && root.tiles.length > 0 : Rectangle {
         min-height: 145px;
@@ -95,34 +96,34 @@ export component FolderMap inherits VerticalLayout {
         for row in root.rows : Action {
             height: 34px; start-aligned: true; active: root.selected == row.id;
             enabled: !root.busy;
-            label: row.title + " · " + row.amount + (row.folder ? " · Папка" : "");
+            label: row.title + " · " + row.amount + (row.folder ? Locale.text(" · Папка") : "");
             clicked => { root.confirm = false; root.pick(row.id); }
         }
     }
     if !root.reviewing && root.page != "" : HorizontalLayout {
         spacing: 6px;
-        Action { label: "Назад"; enabled: root.can-prev && !root.busy; clicked => { root.navigate(2); } }
+        Action { label: Locale.text("Назад"); enabled: root.can-prev && !root.busy; clicked => { root.navigate(2); } }
         Text { text: root.page; color: Colors.mute; vertical-alignment: center; }
-        Action { label: "Далее"; enabled: root.can-next && !root.busy; clicked => { root.navigate(3); } }
+        Action { label: Locale.text("Далее"); enabled: root.can-next && !root.busy; clicked => { root.navigate(3); } }
     }
     if root.selected-path != "" : Text {
         text: root.selected-path; color: Colors.ink; wrap: char-wrap;
     }
     if !root.reviewing && root.current != "" : HorizontalLayout {
         spacing: 6px;
-        Action { label: "Войти в папку"; enabled: root.can-drill && !root.busy; clicked => { root.navigate(1); } }
-        Action { label: "Открыть расположение"; enabled: !root.busy; clicked => { root.open(); } }
-        Action { label: "Отправить на проверку"; enabled: !root.busy; clicked => { root.review(); } }
+        Action { label: Locale.text("Войти в папку"); enabled: root.can-drill && !root.busy; clicked => { root.navigate(1); } }
+        Action { label: Locale.text("Открыть расположение"); enabled: !root.busy; clicked => { root.open(); } }
+        Action { label: Locale.text("Отправить на проверку"); enabled: !root.busy; clicked => { root.review(); } }
     }
     if root.reviewing && root.selected >= 0 && !root.confirm : Action {
-        label: root.permanent-deletion ? "Удалить безвозвратно…" : "Перенести в корзину…"; enabled: !root.busy;
+        label: root.permanent-deletion ? Locale.text("Удалить безвозвратно…") : Locale.text("Перенести в корзину…"); enabled: !root.busy;
         clicked => { root.confirm = true; }
     }
     if root.reviewing && root.confirm : ConfirmAction {
-        heading: root.permanent-deletion ? "Удалить выбранный файл безвозвратно?" : "Перенести выбранный файл в корзину?";
-        detail: root.personal ? "Это может быть личный файл. DiskReview сначала перепроверит файл и исключения." :
-            "DiskReview сначала перепроверит файл и исключения.";
-        confirm-label: root.permanent-deletion ? "Удалить безвозвратно" : "Подтвердить перенос";
+        heading: root.permanent-deletion ? Locale.text("Удалить выбранный файл безвозвратно?") : Locale.text("Перенести выбранный файл в корзину?");
+        detail: root.personal ? Locale.text("Это может быть личный файл. DiskReview сначала перепроверит файл и исключения.") :
+            Locale.text("DiskReview сначала перепроверит файл и исключения.");
+        confirm-label: root.permanent-deletion ? Locale.text("Удалить безвозвратно") : Locale.text("Подтвердить перенос");
         enabled: !root.busy;
         confirmed => { root.confirm = false; root.clean(); }
         cancelled => { root.confirm = false; }

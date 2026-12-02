@@ -85,13 +85,14 @@ pub(super) fn backups() -> Vec<PathBuf> {
 fn launch(id: &str, payload: &str) -> Result<(), String> {
     let args = format!("--registry-shared-dlls {id} {payload}");
     if args.len() > 30_000 {
-        return Err("Выберите меньше общих DLL за один раз.".into());
+        return Err(crate::i18n::text("Выберите меньше общих DLL за один раз.").into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     match crate::maintenance::windows::run_elevated(&exe, OsStr::new(&args))? {
         0 => Ok(()),
-        code => Err(format!(
-            "Сеанс HKLM не применён (код {code}). Проверьте список повторно."
+        code => Err(localized_format!(
+            "Сеанс HKLM не применён (код {code}). Проверьте список повторно.",
+            code = code
         )),
     }
 }
@@ -99,10 +100,10 @@ pub(super) fn clean(entries: &[RegistryEntry]) -> Result<RegistryCleanup, String
     let mut names = Vec::new();
     for entry in entries {
         let Some(r) = &entry.reference else {
-            return Err("Выберите записи HKLM отдельным действием.".into());
+            return Err(crate::i18n::text("Выберите записи HKLM отдельным действием.").into());
         };
         if !r.machine || r.category != Category::SharedDlls {
-            return Err("Выберите записи HKLM отдельным действием.".into());
+            return Err(crate::i18n::text("Выберите записи HKLM отдельным действием.").into());
         }
         names.push(&r.value);
     }
@@ -161,12 +162,14 @@ fn expected_native(key: &RegKey, path: &str) -> io::Result<()> {
     if native_name(key)?.eq_ignore_ascii_case(&format!(r"\REGISTRY\MACHINE\{path}")) {
         Ok(())
     } else {
-        Err(io::Error::other("Путь реестра перенаправлен."))
+        Err(io::Error::other(crate::i18n::text(
+            "Путь реестра перенаправлен.",
+        )))
     }
 }
 pub fn machine_action(id: &str, payload: &str) -> Result<(), Box<dyn std::error::Error>> {
     if !elevated() || !valid_id(id) || payload.len() > 30_000 {
-        return Err("Недопустимый запрос HKLM.".into());
+        return Err(crate::i18n::text("Недопустимый запрос HKLM.").into());
     }
     let restoring = payload == "restore";
     let data: String = if restoring {
@@ -180,7 +183,9 @@ pub fn machine_action(id: &str, payload: &str) -> Result<(), Box<dyn std::error:
         || names.len() > 32
         || names.iter().any(|n| !valid_dll(n, &roots, !restoring))
     {
-        return Err("Запись SharedDLLs больше не соответствует проверке.".into());
+        return Err(
+            crate::i18n::text("Запись SharedDLLs больше не соответствует проверке.").into(),
+        );
     }
     let (parent, leaf) = SHARED.rsplit_once('\\').unwrap();
     let parent = open_path(HKLM, parent)?;
@@ -198,10 +203,10 @@ pub fn machine_action(id: &str, payload: &str) -> Result<(), Box<dyn std::error:
     if !restoring {
         match archive.get_raw_value(id) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => archive.set_value(id, &data)?,
-            _ => return Err("Сессия уже существует.".into()),
+            _ => return Err(crate::i18n::text("Сессия уже существует.").into()),
         }
     } else if archive.get_value::<String, _>(id)? != data {
-        return Err("Копия изменилась.".into());
+        return Err(crate::i18n::text("Копия изменилась.").into());
     }
     for name in &names {
         match key.get_raw_value(name) {
@@ -216,7 +221,7 @@ pub fn machine_action(id: &str, payload: &str) -> Result<(), Box<dyn std::error:
             {
                 key.delete_value(name)?
             }
-            _ => return Err("Параметр был изменён после проверки.".into()),
+            _ => return Err(crate::i18n::text("Параметр был изменён после проверки.").into()),
         }
     }
     tx.commit()?;

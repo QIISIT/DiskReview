@@ -35,12 +35,13 @@ impl Entry {
         let detail = self
             .value
             .as_ref()
-            .map_or_else(|| "Раздел реестра".into(), describe);
+            .map_or_else(|| crate::i18n::text("Раздел реестра").into(), describe);
         let risk =
             RegistryPath::parse(&self.path).is_ok_and(|path| executes(&path, self.value.as_ref()));
         if risk {
-            return format!(
-                "{detail} · Опасно: Windows или приложение может запускать код из этой записи. Изменения заблокированы."
+            return localized_format!(
+                "{detail} · Опасно: Windows или приложение может запускать код из этой записи. Изменения заблокированы.",
+                detail = detail
             );
         }
         detail
@@ -67,7 +68,7 @@ pub fn search(branch: &str, query: &str, stop: &AtomicBool) -> Result<Matches, S
     let mut entries = Vec::new();
     for key in result.keys {
         if stop.load(Ordering::Relaxed) {
-            return Err("Поиск остановлен.".into());
+            return Err(crate::i18n::text("Поиск остановлен.").into());
         }
         let key_match = contains(&key.path);
         if key_match {
@@ -285,13 +286,15 @@ fn encode(before: &Value, input: &str) -> io::Result<Value> {
             .to_le_bytes()
             .to_vec(),
         _ => {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Этот тип или формат доступен для просмотра.",
-            ));
+            )));
         }
     };
     if bytes.len() > MAX_VALUE_BYTES {
-        return Err(io::Error::other("Значение слишком велико."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Значение слишком велико.",
+        )));
     }
     Ok(Value {
         name: before.name.clone(),
@@ -337,13 +340,15 @@ pub fn backups() -> Result<Vec<Backup>, String> {
 
 pub(crate) fn transaction_key(tx: &Transaction, path: &RegistryPath) -> io::Result<RegKey> {
     if !editable_path(path) {
-        return Err(io::Error::other("Раздел доступен для просмотра."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Раздел доступен для просмотра.",
+        )));
     }
     path.open()?;
     let (parent, name) = path
         .subkey
         .rsplit_once('\\')
-        .ok_or_else(|| io::Error::other("Укажите подраздел."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Укажите подраздел.")))?;
     let parent = RegistryPath {
         hive: path.hive,
         subkey: parent.to_owned(),
@@ -362,7 +367,9 @@ fn apply(edit: &Edit, undo: bool) -> io::Result<()> {
         || edit_text(&edit.before).is_none()
         || edit_text(&edit.after).is_none()
     {
-        return Err(io::Error::other("Изменение недопустимо."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Изменение недопустимо.",
+        )));
     }
     let state = State::open().map_err(|error| io::Error::other(error.to_string()))?;
     let _lock = state
@@ -378,9 +385,9 @@ fn apply(edit: &Edit, undo: bool) -> io::Result<()> {
         };
         let current = Value::from_raw(expected.name.clone(), key.get_raw_value(&expected.name)?);
         if current != *expected {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Значение изменилось. Обновите поиск перед редактированием.",
-            ));
+            )));
         }
         if !undo {
             registry_values::save(&directory()?, edit, MAX_BACKUP_BYTES)?;
@@ -396,7 +403,7 @@ pub fn write(entry: &Entry, input: &str) -> Result<(), String> {
         let before = entry
             .value
             .clone()
-            .ok_or_else(|| io::Error::other("Выберите параметр."))?;
+            .ok_or_else(|| io::Error::other(crate::i18n::text("Выберите параметр.")))?;
         let after = encode(&before, input)?;
         apply(
             &Edit {

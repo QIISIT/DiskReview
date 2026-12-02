@@ -66,7 +66,7 @@ pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
     let Some(base) = BaseDirs::new() else {
         return (
             Vec::new(),
-            vec!["Папка профиля пользователя недоступна.".into()],
+            vec![crate::i18n::text("Папка профиля пользователя недоступна.").into()],
         );
     };
     let (cache, temp, browsers) = os::cache_paths(&base);
@@ -128,14 +128,18 @@ pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
             }));
         }
     } else {
-        notes
-            .push("Каталог кэша находится вне домашнего профиля. Кэши браузеров пропущены.".into());
+        notes.push(
+            crate::i18n::text(
+                "Каталог кэша находится вне домашнего профиля. Кэши браузеров пропущены.",
+            )
+            .into(),
+        );
     }
     if contains(base.home_dir(), &temp) && (cfg!(target_os = "windows") || deep) {
         sources.push(Source {
             mask: None,
             root: temp,
-            label: "Временные файлы",
+            label: crate::i18n::text("Временные файлы"),
             kind: SourceKind::Temp,
         });
     }
@@ -165,13 +169,13 @@ pub fn include_custom(
                 .iter()
                 .any(|source| crate::custom_rules::overlap(&source.root, folder))
         {
-            notes.push(format!("Пользовательское правило пропущено: {}. Проверьте, доступна ли папка и не пересекается ли она с системным источником.", folder.display()));
+            notes.push(localized_format!("Пользовательское правило пропущено: {}. Проверьте, доступна ли папка и не пересекается ли она с системным источником.", folder.display()));
             continue;
         }
         sources.push(Source {
             root: folder.to_owned(),
             mask: Some(rule.masks().to_owned()),
-            label: "Свои правила",
+            label: crate::i18n::text("Свои правила"),
             kind: SourceKind::Custom,
         });
     }
@@ -185,9 +189,9 @@ pub(crate) fn profiles(
     let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(root)?.enumerate() {
         if index == 256 {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "найдено слишком много записей профиля браузера",
-            ));
+            )));
         }
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
@@ -203,7 +207,11 @@ pub(crate) fn profiles(
 
 fn push_source_error(notes: &mut Vec<String>, path: &Path, error: io::Error) {
     if error.kind() != io::ErrorKind::NotFound {
-        notes.push(format!("Источник {} пропущен: {error}", path.display()));
+        notes.push(localized_format!(
+            "Источник {} пропущен: {error}",
+            path.display(),
+            error = error
+        ));
     }
 }
 
@@ -259,9 +267,9 @@ pub fn valid_path(path: &Path) -> bool {
 
 pub fn checked_directory(path: &Path) -> io::Result<()> {
     if !valid_path(path) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "укажите абсолютный путь без переходов к родителю",
-        ));
+        )));
     }
     let ancestors: Vec<_> = path.ancestors().collect();
     for part in ancestors.into_iter().rev() {
@@ -271,9 +279,9 @@ pub fn checked_directory(path: &Path) -> io::Result<()> {
         }
         let metadata = fs::symlink_metadata(part)?;
         if !metadata.is_dir() || special(&metadata) {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "путь содержит ссылку, точку перенаправления или специальную запись",
-            ));
+            )));
         }
     }
     Ok(())

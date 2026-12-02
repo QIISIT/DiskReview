@@ -2,29 +2,61 @@
 use crate::{platform, rules, scan, scan::Candidate};
 use std::fs::File;
 use std::io::{self, Read};
-#[cfg(target_os = "linux")]
 use std::path::Path;
 
 pub(crate) fn remove(candidate: &Candidate) -> io::Result<()> {
     let dirs =
         directories::BaseDirs::new().ok_or_else(|| io::Error::other("Профиль недоступен."))?;
     let path = candidate.path();
+    let state = crate::state::State::path().map_err(|e| io::Error::other(e.to_string()))?;
     if !platform::valid_path(path)
         || !platform::contains(dirs.home_dir(), path)
         || dirs.home_dir().parent().is_none()
         || scan::is_excluded(path, &platform::personal_directories())
-        || crate::state::State::path().is_ok_and(|db| {
-            db.parent()
-                .is_some_and(|root| platform::contains(root, path))
-        })
+        || system_location(path)?
+        || state
+            .parent()
+            .is_none_or(|root| platform::contains(root, path))
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Расположение защищено от безвозвратного удаления.",
-        ));
+        )));
     }
     let reviewed = scan::checked_for_recycle(candidate)?;
     drop(reviewed);
     remove_verified(candidate)
+}
+
+#[cfg(target_os = "linux")]
+fn system_location(path: &Path) -> io::Result<bool> {
+    Ok([
+        "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/opt", "/proc", "/run",
+        "/sbin", "/sys", "/usr", "/var",
+    ]
+    .iter()
+    .any(|root| path.starts_with(root)))
+}
+
+#[cfg(windows)]
+fn system_location(path: &Path) -> io::Result<bool> {
+    use windows::Win32::UI::Shell::{
+        FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
+    };
+    let system = crate::maintenance::system_dir()?;
+    if system
+        .parent()
+        .is_none_or(|dir| platform::contains(dir, path))
+    {
+        return Ok(true);
+    }
+    Ok([
+        &FOLDERID_ProgramData,
+        &FOLDERID_ProgramFiles,
+        &FOLDERID_ProgramFilesX86,
+    ]
+    .into_iter()
+    .filter_map(crate::registry_cleanup::windows::known_folder)
+    .any(|dir| platform::contains(&dir, path)))
 }
 
 fn check_contents(candidate: &Candidate, mut file: &File) -> io::Result<()> {
@@ -39,9 +71,9 @@ fn check_contents(candidate: &Candidate, mut file: &File) -> io::Result<()> {
         .take(rules::SIMPLE_RECORD_LEN)
         .read_to_end(&mut header)?;
     if rules::personal_extension(&ext.to_ascii_lowercase()) || rules::personal_signature(&header) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Личный формат защищён от безвозвратного удаления.",
-        ));
+        )));
     }
     scan::validate_opened(candidate, file)
 }
@@ -56,7 +88,9 @@ fn remove_verified(candidate: &Candidate) -> io::Result<()> {
     };
     let _parents = crate::recycle::pin_parents(candidate.path())?;
     if !scan::same_parent(candidate) {
-        return Err(io::Error::other("Расположение изменилось."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Расположение изменилось.",
+        )));
     }
     let file = OpenOptions::new()
         .access_mode(0x80000000 | DELETE)
@@ -120,7 +154,7 @@ fn remove_verified(candidate: &Candidate) -> io::Result<()> {
     let parent = candidate
         .path()
         .parent()
-        .ok_or_else(|| io::Error::other("Нет папки файла."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Нет папки файла.")))?;
     let mut pinned = directory(Path::new("/"))?;
     for part in parent.components() {
         if let Component::Normal(name) = part {
@@ -129,12 +163,14 @@ fn remove_verified(candidate: &Candidate) -> io::Result<()> {
     }
     let meta = pinned.metadata()?;
     if !candidate.matches_parent(meta.dev(), meta.ino()) || !scan::same_parent(candidate) {
-        return Err(io::Error::other("Расположение изменилось."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Расположение изменилось.",
+        )));
     }
     let name = candidate
         .path()
         .file_name()
-        .ok_or_else(|| io::Error::other("Нет имени файла."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Нет имени файла.")))?;
     let original = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -163,7 +199,9 @@ fn remove_verified(candidate: &Candidate) -> io::Result<()> {
             .open(&staged)?;
         check_contents(candidate, &file)?;
         if !scan::same_parent(candidate) {
-            return Err(io::Error::other("Расположение изменилось."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Расположение изменилось.",
+            )));
         }
         fs::remove_file(&staged)
     };
@@ -190,6 +228,13 @@ mod tests {
         state::State,
     };
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn system_roots_are_protected_independently_of_home() {
+        assert!(system_location(Path::new("/var/lib/example")).unwrap());
+        assert!(!system_location(Path::new("/home/user/var/cache")).unwrap());
+    }
 
     #[test]
     fn permanent_confirmation_journals_bytes_and_rejects_changed_or_protected_files() {

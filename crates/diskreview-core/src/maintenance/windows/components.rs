@@ -24,16 +24,23 @@ fn elevated_remove(component: Component) -> Result<Removal, String> {
     let script = match component {
         Component::OneDrive => ONEDRIVE_ADMIN,
         Component::Cortana => CORTANA_ADMIN,
-        Component::Solitaire => return Err("Удаление с правами администратора недоступно.".into()),
+        Component::Solitaire => {
+            return Err(crate::i18n::text("Удаление с правами администратора недоступно.").into());
+        }
     };
     let sid = powershell(
         "[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
         Some(Duration::from_secs(15)),
         None,
     )
-    .map_err(|error| format!("Не удалось определить учётную запись Windows. {error}"))?;
+    .map_err(|error| {
+        localized_format!(
+            "Не удалось определить учётную запись Windows. {error}",
+            error = error
+        )
+    })?;
     if !valid_sid(&sid) {
-        return Err("Не удалось подтвердить учётную запись Windows.".into());
+        return Err(crate::i18n::text("Не удалось подтвердить учётную запись Windows.").into());
     }
     let command = script.replace("__SID__", &sid);
     let utf16 = command
@@ -63,39 +70,50 @@ fn valid_sid(sid: &str) -> bool {
 fn elevated_result(component: Component, code: u32) -> Result<Removal, String> {
     let name = component.label();
     match code {
-        0 => Ok(Removal::verified(format!(
-            "PowerShell подтвердил удаление {name}."
+        0 => Ok(Removal::verified(localized_format!(
+            "PowerShell подтвердил удаление {name}.",
+            name = name
         ))),
-        3 => Ok(Removal::unconfirmed(format!("{name} уже отсутствует."))),
-        4 => Err(format!(
-            "Windows защищает пакет {name} или вернула несколько записей."
+        3 => Ok(Removal::unconfirmed(localized_format!(
+            "{name} уже отсутствует.",
+            name = name
+        ))),
+        4 => Err(localized_format!(
+            "Windows защищает пакет {name} или вернула несколько записей.",
+            name = name
         )),
-        10 => Err(
-            "Пользовательская установка OneDrive требует повышения прав в исходной учётной записи."
-                .into(),
-        ),
-        11 => Err(
-            "PowerShell не нашёл подходящий деинсталлятор OneDrive с подписью Microsoft.".into(),
-        ),
-        12 => Err("Деинсталлятор Microsoft завершился с ошибкой.".into()),
-        13 => Err(format!(
-            "{name} по-прежнему зарегистрирован после удаления."
+        10 => Err(crate::i18n::text(
+            "Пользовательская установка OneDrive требует повышения прав в исходной учётной записи.",
+        )
+        .into()),
+        11 => Err(crate::i18n::text(
+            "PowerShell не нашёл подходящий деинсталлятор OneDrive с подписью Microsoft.",
+        )
+        .into()),
+        12 => Err(crate::i18n::text("Деинсталлятор Microsoft завершился с ошибкой.").into()),
+        13 => Err(localized_format!(
+            "{name} по-прежнему зарегистрирован после удаления.",
+            name = name
         )),
-        14 => Err(format!(
-            "Windows отклонила удаление {name} через PowerShell."
+        14 => Err(localized_format!(
+            "Windows отклонила удаление {name} через PowerShell.",
+            name = name
         )),
-        _ => Err(format!("PowerShell завершился с кодом {code}.")),
+        _ => Err(localized_format!(
+            "PowerShell завершился с кодом {code}.",
+            code = code
+        )),
     }
 }
 
 fn standard_remove(component: Component) -> Result<Removal, String> {
     if let Component::OneDrive = component {
         let winget = directories::BaseDirs::new()
-            .ok_or("Профиль Windows недоступен.")?
+            .ok_or(crate::i18n::text("Профиль Windows недоступен."))?
             .data_local_dir()
             .join("Microsoft/WindowsApps/winget.exe");
         if !winget.exists() {
-            return Err("WinGet недоступен.".into());
+            return Err(crate::i18n::text("WinGet недоступен.").into());
         }
         let package = [
             "--id",
@@ -109,7 +127,12 @@ fn standard_remove(component: Component) -> Result<Removal, String> {
             .args(package)
             .arg("--interactive")
             .status()
-            .map_err(|error| format!("Не удалось запустить удаление OneDrive. {error}"))?;
+            .map_err(|error| {
+                localized_format!(
+                    "Не удалось запустить удаление OneDrive. {error}",
+                    error = error
+                )
+            })?;
         let code = status.code().unwrap_or(-1) as u32;
         let check = if code == 0 {
             Some(
@@ -120,7 +143,10 @@ fn standard_remove(component: Component) -> Result<Removal, String> {
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
                     .map_err(|error| {
-                        format!("Деинсталлятор завершился. Проверка OneDrive недоступна. {error}")
+                        localized_format!(
+                            "Деинсталлятор завершился. Проверка OneDrive недоступна. {error}",
+                            error = error
+                        )
                     })?
                     .status
                     .code()
@@ -155,39 +181,44 @@ const WINGET_NO_APPLICATIONS_FOUND: u32 = 0x8A150014;
 
 fn onedrive_result(code: u32, check: Option<u32>) -> Result<Removal, String> {
     match (code, check) {
-        (0, Some(WINGET_NO_APPLICATIONS_FOUND)) => Ok(Removal::verified("OneDrive удалён.")),
+        (0, Some(WINGET_NO_APPLICATIONS_FOUND)) => Ok(Removal::verified(crate::i18n::text("OneDrive удалён."))),
         (0, Some(0)) => Err(
-            "Деинсталлятор завершился. OneDrive по-прежнему в списке установленных приложений."
+            crate::i18n::text("Деинсталлятор завершился. OneDrive по-прежнему в списке установленных приложений.")
                 .into(),
         ),
-        (0, Some(code)) => Err(format!(
+        (0, Some(code)) => Err(localized_format!(
             "Деинсталлятор завершился. Проверка OneDrive вернула код 0x{code:08X}."
-        )),
+        , code = code)),
         (0, None) => {
-            Err("Деинсталлятор завершился. Подтверждение удаления OneDrive недоступно.".into())
+            Err(crate::i18n::text("Деинсталлятор завершился. Подтверждение удаления OneDrive недоступно.").into())
         }
         (WINGET_NO_APPLICATIONS_FOUND, _) => {
-            Err("WinGet не обнаружил OneDrive. PowerShell может проверить записи установленных программ.".into())
+            Err(crate::i18n::text("WinGet не обнаружил OneDrive. PowerShell может проверить записи установленных программ.").into())
         }
-        (0x800704C7 | 0x8A15010C, _) => Ok(Removal::unconfirmed("Удаление OneDrive отменено.")),
-        (code, _) => Err(format!(
+        (0x800704C7 | 0x8A15010C, _) => Ok(Removal::unconfirmed(crate::i18n::text("Удаление OneDrive отменено."))),
+        (code, _) => Err(localized_format!(
             "Деинсталлятор OneDrive завершился с кодом 0x{code:08X}."
-        )),
+        , code = code)),
     }
 }
 
 fn appx_result(component: Component, status: &str) -> Result<Removal, String> {
     match status {
-        "removed" => Ok(Removal::verified(format!(
+        "removed" => Ok(Removal::verified(localized_format!(
             "Приложение {} удалено из текущего профиля.",
             component.label()
         ))),
-        "absent" => Ok(Removal::unconfirmed(format!(
+        "absent" => Ok(Removal::unconfirmed(localized_format!(
             "Приложение {} уже отсутствует в текущем профиле.",
             component.label()
         ))),
-        "protected" => Err("Пакет защищён Windows или запись неоднозначна.".into()),
-        _ => Err("Windows не подтвердила удаление. Проверьте список приложений.".into()),
+        "protected" => {
+            Err(crate::i18n::text("Пакет защищён Windows или запись неоднозначна.").into())
+        }
+        _ => Err(crate::i18n::text(
+            "Windows не подтвердила удаление. Проверьте список приложений.",
+        )
+        .into()),
     }
 }
 

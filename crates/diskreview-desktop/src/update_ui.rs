@@ -42,9 +42,9 @@ pub fn connect(window: &AppWindow) -> Handoff {
     window.set_update_status(
         notice
             .unwrap_or(if target.is_some() {
-                "Автоматическая проверка использует открытые релизы GitHub без входа в аккаунт."
+                diskreview_core::i18n::text("Автоматическая проверка использует открытые релизы GitHub без входа в аккаунт.")
             } else {
-                "Для установки из приложения нужна официальная сборка DiskReview."
+                diskreview_core::i18n::text("Для установки из приложения нужна официальная сборка DiskReview.")
             })
             .into(),
     );
@@ -96,7 +96,9 @@ pub fn connect(window: &AppWindow) -> Handoff {
                 .is_some_and(|prefs| prefs.set_auto_update(enable).is_ok())
             {
                 window.set_update_auto(state.auto);
-                window.set_update_status("Не удалось сохранить настройку.".into());
+                window.set_update_status(
+                    diskreview_core::i18n::text("Не удалось сохранить настройку.").into(),
+                );
                 return;
             }
             state.auto = enable;
@@ -162,7 +164,9 @@ impl Updates {
             .is_err()
         {
             self.restart_when_ready = false;
-            window.set_update_status("Не удалось запустить проверку обновлений.".into());
+            window.set_update_status(
+                diskreview_core::i18n::text("Не удалось запустить проверку обновлений.").into(),
+            );
             return;
         }
         self.work = Some(receive);
@@ -180,9 +184,11 @@ impl Updates {
         }
         self.next_check = Instant::now() + Duration::from_secs(6 * 60 * 60);
         let target = self.target.clone();
-        self.start(window, "Проверяем GitHub…", move || {
-            ResultEvent::Checked(update::check(target.as_ref()))
-        });
+        self.start(
+            window,
+            diskreview_core::i18n::text("Проверяем GitHub…"),
+            move || ResultEvent::Checked(update::check(target.as_ref())),
+        );
     }
 
     fn download(&mut self, window: &AppWindow, restart: bool) {
@@ -192,7 +198,7 @@ impl Updates {
             self.restart_when_ready = restart;
             self.start(
                 window,
-                "Скачиваем обновление и проверяем SHA‑256…",
+                diskreview_core::i18n::text("Скачиваем обновление и проверяем SHA‑256…"),
                 move || ResultEvent::Downloaded(update::download(target, release)),
             );
         }
@@ -202,9 +208,11 @@ impl Updates {
         window.set_update_installable(true);
         window.set_update_status(
             if self.auto {
-                "Обновление проверено. Оно установится при выходе из DiskReview."
+                diskreview_core::i18n::text(
+                    "Обновление проверено. Оно установится при выходе из DiskReview.",
+                )
             } else {
-                "Обновление проверено и готово к установке."
+                diskreview_core::i18n::text("Обновление проверено и готово к установке.")
             }
             .into(),
         );
@@ -222,9 +230,9 @@ impl Updates {
             let result = match work.try_recv() {
                 Ok(result) => result,
                 Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    ResultEvent::Downloaded(Err("Проверка обновления прервалась.".into()))
-                }
+                Err(mpsc::TryRecvError::Disconnected) => ResultEvent::Downloaded(Err(
+                    diskreview_core::i18n::text("Проверка обновления прервалась.").into(),
+                )),
             };
             self.work = None;
             window.set_update_busy(false);
@@ -239,16 +247,22 @@ impl Updates {
                     if let Some(release) = &self.release {
                         if installable {
                             window.set_update_status(
-                                format!("Доступен DiskReview {}.", release.version).into(),
+                                diskreview_core::localized_format!(
+                                    "Доступен DiskReview {}.",
+                                    release.version
+                                )
+                                .into(),
                             );
                             if self.auto {
                                 self.download(window, false);
                             }
                         } else {
-                            window.set_update_status(format!("Доступен DiskReview {}. Для этой установки загрузите пакет со страницы релизов GitHub.", release.version).into());
+                            window.set_update_status(diskreview_core::localized_format!("Доступен DiskReview {}. Для этой установки загрузите пакет со страницы релизов GitHub.", release.version).into());
                         }
                     } else {
-                        window.set_update_status("Установлена последняя версия.".into());
+                        window.set_update_status(
+                            diskreview_core::i18n::text("Установлена последняя версия.").into(),
+                        );
                     }
                 }
                 ResultEvent::Downloaded(Ok(prepared)) => {

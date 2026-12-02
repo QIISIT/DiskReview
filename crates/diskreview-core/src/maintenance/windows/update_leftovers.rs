@@ -30,28 +30,28 @@ impl Source {
     ];
     pub fn title(self) -> &'static str {
         match self {
-            Self::Components => "Хранилище компонентов",
-            Self::Downloads => "Загруженные обновления",
-            Self::Previous => "Предыдущая Windows",
-            Self::SetupBt => "Подготовка обновления ($Windows.~BT)",
-            Self::SetupWs => "Файлы установки ($Windows.~WS)",
-            Self::Delivery => "Оптимизация доставки",
+            Self::Components => crate::i18n::text("Хранилище компонентов"),
+            Self::Downloads => crate::i18n::text("Загруженные обновления"),
+            Self::Previous => crate::i18n::text("Предыдущая Windows"),
+            Self::SetupBt => crate::i18n::text("Подготовка обновления ($Windows.~BT)"),
+            Self::SetupWs => crate::i18n::text("Файлы установки ($Windows.~WS)"),
+            Self::Delivery => crate::i18n::text("Оптимизация доставки"),
         }
     }
     pub fn warning(self) -> &'static str {
         match self {
-            Self::Components => {
-                "DISM удалит заменённые версии компонентов. Возможность отката к этим версиям будет утрачена. Размер хранилища включает используемые файлы."
-            }
-            Self::Previous | Self::SetupBt | Self::SetupWs => {
-                "В разделе «Временные файлы» Windows проверьте категорию установки. Удаление предыдущей установки лишает возможности отката и может удалить старые личные файлы."
-            }
-            Self::Downloads => {
-                "Windows покажет файлы обновлений, которые можно освободить. Удалённые загрузки могут понадобиться повторно."
-            }
-            Self::Delivery => {
-                "В системной очистке выберите только «Файлы оптимизации доставки». Уже загруженные данные могут понадобиться повторно."
-            }
+            Self::Components => crate::i18n::text(
+                "DISM удалит заменённые версии компонентов. Возможность отката к этим версиям будет утрачена. Размер хранилища включает используемые файлы.",
+            ),
+            Self::Previous | Self::SetupBt | Self::SetupWs => crate::i18n::text(
+                "В разделе «Временные файлы» Windows проверьте категорию установки. Удаление предыдущей установки лишает возможности отката и может удалить старые личные файлы.",
+            ),
+            Self::Downloads => crate::i18n::text(
+                "Windows покажет файлы обновлений, которые можно освободить. Удалённые загрузки могут понадобиться повторно.",
+            ),
+            Self::Delivery => crate::i18n::text(
+                "В системной очистке выберите только «Файлы оптимизации доставки». Уже загруженные данные могут понадобиться повторно.",
+            ),
         }
     }
     fn path(self, windows: &Path, drive: &Path) -> PathBuf {
@@ -129,7 +129,7 @@ fn measure(source: Source, root: PathBuf, stop: &AtomicBool) -> io::Result<Estim
             match platform::open_file(&item.path()).and_then(|f| {
                 let m = f.metadata()?;
                 if platform::special(&m) || !m.is_file() {
-                    return Err(io::Error::other("Изменился файл"));
+                    return Err(io::Error::other(crate::i18n::text("Изменился файл")));
                 }
                 Ok((platform::identity(&f, &m)?, m.len()))
             }) {
@@ -173,13 +173,16 @@ const DISM_ARGS: &str = "/Online /Cleanup-Image /StartComponentCleanup /NoRestar
 pub fn apply(source: Source) -> Result<String, String> {
     if source == Source::Components {
         if servicing_pending().map_err(|e| e.to_string())? {
-            return Err("Windows ожидает завершения установки или перезагрузки.".into());
+            return Err(crate::i18n::text(
+                "Windows ожидает завершения установки или перезагрузки.",
+            )
+            .into());
         }
         let exe = system_dir().map_err(|e| e.to_string())?.join("Dism.exe");
         return match run_elevated(&exe, OsStr::new(DISM_ARGS))? {
-            0 => Ok("DISM завершил очистку.".into()),
-            3010 => Ok("DISM завершил очистку. Требуется перезагрузка.".into()),
-            code => Err(format!("DISM вернул код {code}.")),
+            0 => Ok(crate::i18n::text("DISM завершил очистку.").into()),
+            3010 => Ok(crate::i18n::text("DISM завершил очистку. Требуется перезагрузка.").into()),
+            code => Err(localized_format!("DISM вернул код {code}.", code = code)),
         };
     }
     if source == Source::Delivery {

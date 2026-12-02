@@ -66,7 +66,7 @@ fn library_loads(name: &str) -> bool {
 }
 
 pub fn display_error(missing: &[String]) -> String {
-    format!(
+    diskreview_core::localized_format!(
         "Не удалось открыть окно DiskReview. Не найдены библиотеки графического сеанса: {}. Установите их или запустите install.sh из комплекта программы.",
         missing.join(", ")
     )
@@ -77,13 +77,19 @@ pub fn humanize_panic(payload: &(dyn std::any::Any + Send)) -> String {
         .downcast_ref::<&str>()
         .copied()
         .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-        .unwrap_or("внутренняя ошибка при запуске окна");
+        .unwrap_or(diskreview_core::i18n::text(
+            "внутренняя ошибка при запуске окна",
+        ));
     if detail.contains("could not be loaded") || detail.contains("Library ") {
-        format!(
-            "Не удалось открыть окно DiskReview. Не найдена библиотека графического сеанса ({detail}). Установите зависимости или запустите install.sh."
+        diskreview_core::localized_format!(
+            "Не удалось открыть окно DiskReview. Не найдена библиотека графического сеанса ({detail}). Установите зависимости или запустите install.sh.",
+            detail = detail
         )
     } else {
-        format!("Не удалось открыть окно DiskReview. {detail}")
+        diskreview_core::localized_format!(
+            "Не удалось открыть окно DiskReview. {detail}",
+            detail = detail
+        )
     }
 }
 

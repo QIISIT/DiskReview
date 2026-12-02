@@ -64,13 +64,13 @@ pub fn deep_cleanup_sources(base: &BaseDirs) -> [Source; 7] {
         Source {
             mask: None,
             root: base.data_local_dir().join("NVIDIA/DXCache"),
-            label: "Кэш шейдеров NVIDIA",
+            label: crate::i18n::text("Кэш шейдеров NVIDIA"),
             kind: SourceKind::NvidiaShader,
         },
         Source {
             mask: None,
             root: base.data_local_dir().join("CrashDumps"),
-            label: "Дампы сбоев приложений",
+            label: crate::i18n::text("Дампы сбоев приложений"),
             kind: SourceKind::CrashReport,
         },
         Source {
@@ -283,7 +283,7 @@ pub fn directory_identity(path: &Path) -> io::Result<Identity> {
         .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_dir() || special(&meta) {
-        return Err(io::Error::other("папка изменилась"));
+        return Err(io::Error::other(crate::i18n::text("папка изменилась")));
     }
     identity(&file, &meta)
 }

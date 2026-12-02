@@ -33,7 +33,7 @@ impl Status {
             Self::Protected => "Защищён",
             Self::Skipped => "Пропущен",
             Self::Moved => "В корзине",
-            Self::Deleted => "Удалён безвозвратно",
+            Self::Deleted => crate::i18n::text("Удалён безвозвратно"),
             Self::Verify => "Проверить",
         }
     }
@@ -91,7 +91,6 @@ pub struct Candidate {
     pub(crate) browser: Option<&'static str>,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct FileStamp {
     identity: (u64, u64, u64),
@@ -101,7 +100,6 @@ pub(crate) struct FileStamp {
 }
 
 impl Candidate {
-    #[cfg(windows)]
     pub(crate) fn stamp(&self) -> FileStamp {
         FileStamp {
             identity: (
@@ -145,6 +143,63 @@ pub struct Report {
     pub skipped_entries: usize,
     pub stopped: bool,
     pub limited: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ReadyPlan {
+    files: std::collections::BTreeMap<PathBuf, FileStamp>,
+    limited: bool,
+}
+impl ReadyPlan {
+    pub fn from_report(report: &Report) -> Self {
+        Self {
+            limited: report.limited || report.stopped,
+            files: report
+                .rows
+                .iter()
+                .filter_map(Row::candidate)
+                .filter(|c| c.path().to_str().is_some())
+                .map(|c| (c.path.clone(), c.stamp()))
+                .collect(),
+        }
+    }
+    pub fn summary(&self) -> (usize, u64, bool) {
+        (
+            self.files.len(),
+            self.files
+                .values()
+                .fold(0u64, |n, s| n.saturating_add(s.size)),
+            self.limited,
+        )
+    }
+    pub fn review(self, mut fresh: Report) -> Report {
+        let mut saved = self.files;
+        fresh.rows.retain(|r| {
+            r.candidate()
+                .is_some_and(|c| saved.get(c.path()) == Some(&c.stamp()))
+        });
+        for row in &fresh.rows {
+            saved.remove(&row.path);
+        }
+        for (path, stamp) in saved {
+            fresh.rows.push(Row {
+                path,
+                source: crate::i18n::text("План проверки"),
+                category: Category::Other,
+                size: stamp.size,
+                status: Status::Skipped,
+                reason: crate::i18n::text(
+                    "Файл исчез, изменился или больше не подходит под правила.",
+                )
+                .into(),
+                rule: None,
+                candidate: None,
+                manual: true,
+            });
+        }
+        fresh.limited |= self.limited;
+        fresh
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,7 +250,7 @@ fn scan(
                 mask: None,
                 root,
                 kind: SourceKind::Review,
-                label: "Обзор папки",
+                label: crate::i18n::text("Обзор папки"),
             }],
             Vec::new(),
         ),
@@ -212,9 +267,9 @@ fn scan(
         ..Report::default()
     };
     if rules.is_empty() {
-        report
-            .notes
-            .push("Каталог правил не распознан. Распознавание кэша отключено.".into());
+        report.notes.push(
+            crate::i18n::text("Каталог правил не распознан. Распознавание кэша отключено.").into(),
+        );
     }
     let now = SystemTime::now();
     for source in sources {
@@ -225,7 +280,7 @@ fn scan(
             report.limited = true;
             report
                 .notes
-                .push("Достигнут общий предел результатов проверки.".into());
+                .push(crate::i18n::text("Достигнут общий предел результатов проверки.").into());
             break;
         }
         progress(source.label, report.scanned_entries);
@@ -253,7 +308,7 @@ fn scan_source(
     progress: &mut impl FnMut(&str, usize),
 ) {
     if source.kind != SourceKind::Review && is_excluded(&source.root, protected) {
-        report.notes.push(format!(
+        report.notes.push(localized_format!(
             "Защищённая папка пропущена: {}",
             source.root.display()
         ));
@@ -286,7 +341,7 @@ fn scan_source(
             }
             if entries >= MAX_ENTRIES_PER_SOURCE || report.rows.len() >= MAX_ROWS {
                 report.limited = true;
-                report.notes.push(format!(
+                report.notes.push(localized_format!(
                     "Лимит обхода достигнут в {}.",
                     source.root.display()
                 ));
@@ -324,7 +379,7 @@ fn scan_source(
                     }
                     report.limited = true;
                     if !depth_notice {
-                        report.notes.push(format!(
+                        report.notes.push(localized_format!(
                             "Достигнута предельная глубина проверки в {}.",
                             source.root.display()
                         ));
@@ -352,13 +407,13 @@ fn nested_source(kind: SourceKind) -> bool {
 }
 
 pub(crate) fn directory_chain(root: &Path, parent: &Path) -> io::Result<Vec<Identity>> {
-    let relative = parent
-        .strip_prefix(root)
-        .map_err(|_| io::Error::other("папка находится вне источника очистки"))?;
+    let relative = parent.strip_prefix(root).map_err(|_| {
+        io::Error::other(crate::i18n::text("папка находится вне источника очистки"))
+    })?;
     if relative.components().count() > MAX_NESTED_LEVELS {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "папка находится за пределами глубины проверки",
-        ));
+        )));
     }
     platform::checked_directory(parent)?;
     let mut chain = vec![directory_identity(root)?];
@@ -367,11 +422,15 @@ pub(crate) fn directory_chain(root: &Path, parent: &Path) -> io::Result<Vec<Iden
         path.push(part);
         let metadata = fs::symlink_metadata(&path)?;
         if !platform::owned(&path, &metadata) {
-            return Err(io::Error::other("папка принадлежит другому пользователю"));
+            return Err(io::Error::other(crate::i18n::text(
+                "папка принадлежит другому пользователю",
+            )));
         }
         let identity = directory_identity(&path)?;
         if identity.volume != chain[0].volume {
-            return Err(io::Error::other("папка находится на другом томе"));
+            return Err(io::Error::other(crate::i18n::text(
+                "папка находится на другом томе",
+            )));
         }
         chain.push(identity);
     }
@@ -469,7 +528,7 @@ pub(crate) fn inspect(
         category,
         size: metadata.len(),
         status,
-        reason: reason.into(),
+        reason: crate::i18n::text(reason).into(),
         rule,
         candidate: None,
         manual: false,
@@ -477,14 +536,14 @@ pub(crate) fn inspect(
     if is_excluded(path, protected) {
         return Ok(Some(row(
             Status::Protected,
-            "Путь входит в список защищённых расположений.",
+            crate::i18n::text("Путь входит в список защищённых расположений."),
             None,
         )));
     }
     if platform::special(&metadata) || !metadata.is_file() {
         return Ok(Some(row(
             Status::Skipped,
-            "Ссылка, облачная заглушка или специальная запись.",
+            crate::i18n::text("Ссылка, облачная заглушка или специальная запись."),
             None,
         )));
     }
@@ -503,7 +562,7 @@ pub(crate) fn inspect(
     {
         return Ok(Some(row(
             Status::Protected,
-            "Расширение соответствует личным данным.",
+            crate::i18n::text("Расширение соответствует личным данным."),
             None,
         )));
     }
@@ -530,14 +589,14 @@ pub(crate) fn inspect(
     {
         return Ok(Some(row(
             Status::Skipped,
-            "Другой том, несколько жёстких ссылок или специальная запись.",
+            crate::i18n::text("Другой том, несколько жёстких ссылок или специальная запись."),
             None,
         )));
     }
     if metadata.len() != opened.len() || metadata.modified()? != opened.modified()? {
         return Ok(Some(row(
             Status::Skipped,
-            "Файл изменился при чтении.",
+            crate::i18n::text("Файл изменился при чтении."),
             None,
         )));
     }
@@ -545,7 +604,7 @@ pub(crate) fn inspect(
     if platform::identity(&file, &metadata)? != identity {
         return Ok(Some(row(
             Status::Skipped,
-            "Запись заменена при чтении.",
+            crate::i18n::text("Запись заменена при чтении."),
             None,
         )));
     }
@@ -578,14 +637,16 @@ pub(crate) fn inspect(
     {
         row(
             Status::Protected,
-            "Заголовок соответствует личным данным.",
+            crate::i18n::text("Заголовок соответствует личным данным."),
             None,
         )
     } else {
         match source.kind {
             SourceKind::Custom => row(
                 Status::Cache,
-                "Имя файла соответствует пользовательскому правилу. Проверьте его перед переносом.",
+                crate::i18n::text(
+                    "Имя файла соответствует пользовательскому правилу. Проверьте его перед переносом.",
+                ),
                 source
                     .mask
                     .as_ref()
@@ -594,24 +655,28 @@ pub(crate) fn inspect(
             #[cfg(target_os = "windows")]
             SourceKind::Temp => row(
                 Status::Cache,
-                "Временный файл старше двух суток в папке Temp текущего пользователя.",
+                crate::i18n::text(
+                    "Временный файл старше двух суток в папке Temp текущего пользователя.",
+                ),
                 Some("windows-user-temp@1".into()),
             ),
             #[cfg(target_os = "windows")]
             SourceKind::NvidiaShader => row(
                 Status::Cache,
-                "Файл .nvph старше двух суток в каталоге кэша шейдеров NVIDIA.",
+                crate::i18n::text("Файл .nvph старше двух суток в каталоге кэша шейдеров NVIDIA."),
                 Some("windows-nvidia-shader@1".into()),
             ),
             #[cfg(target_os = "windows")]
             SourceKind::CrashReport if minidump_header(header, opened.len()) => row(
                 Status::Cache,
-                "Дамп сбоя приложения старше 14 суток. В нём могут быть данные рабочего сеанса.",
+                crate::i18n::text(
+                    "Дамп сбоя приложения старше 14 суток. В нём могут быть данные рабочего сеанса.",
+                ),
                 Some("windows-user-crashdump@1".into()),
             ),
             _ => row(
                 Status::Skipped,
-                "Поддерживаемый технический формат не подтверждён.",
+                crate::i18n::text("Поддерживаемый технический формат не подтверждён."),
                 None,
             ),
         }
@@ -623,7 +688,7 @@ pub(crate) fn inspect(
     {
         return Ok(Some(row(
             Status::Skipped,
-            "Файл изменился при чтении.",
+            crate::i18n::text("Файл изменился при чтении."),
             None,
         )));
     }
@@ -648,16 +713,20 @@ pub(crate) fn inspect(
 
 pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
     if !platform::valid_path(path) || path.to_str().is_none() {
-        return Err(io::Error::other("Путь к файлу недоступен."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Путь к файлу недоступен.",
+        )));
     }
     let root = path
         .parent()
-        .ok_or_else(|| io::Error::other("Папка файла недоступна."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Папка файла недоступна.")))?;
     let directories = directory_chain(root, root)?;
     let meta = fs::symlink_metadata(path)?;
     let valid = |meta: &Metadata| meta.is_file() && !platform::special(meta);
     if !valid(&meta) || !platform::owned(path, &meta) {
-        return Err(io::Error::other("Для этого типа файла корзина недоступна."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Для этого типа файла корзина недоступна.",
+        )));
     }
     let mut file = platform::open_file(path)?;
     let opened = file.metadata()?;
@@ -669,13 +738,13 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
         || meta.len() != opened.len()
         || meta.modified()? != opened.modified()?
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Файл изменился или корзина для него недоступна.",
-        ));
+        )));
     }
     #[cfg(target_os = "linux")]
     if platform::identity(&file, &meta)? != identity {
-        return Err(io::Error::other("Файл был заменён."));
+        return Err(io::Error::other(crate::i18n::text("Файл был заменён.")));
     }
     let extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
     let mut header = Vec::with_capacity(SIMPLE_RECORD_LEN as usize);
@@ -687,7 +756,9 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
         || is_excluded(path, &platform::personal_directories());
     let after = file.metadata()?;
     if after.len() != opened.len() || after.modified()? != opened.modified()? {
-        return Err(io::Error::other("Файл изменился при чтении."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Файл изменился при чтении.",
+        )));
     }
     Ok((
         Candidate {
@@ -707,9 +778,9 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
 /// Validate the exact reviewed object inside the recycle backend, after its setup.
 pub(crate) fn checked_for_recycle(candidate: &Candidate) -> io::Result<fs::File> {
     if !same_parent(candidate) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Расположение файла изменилось после проверки.",
-        ));
+        )));
     }
     let file = platform::open_file(candidate.path())?;
     validate_opened(candidate, &file)?;
@@ -725,7 +796,9 @@ pub(crate) fn validate_opened(candidate: &Candidate, file: &fs::File) -> io::Res
         || opened.len() != candidate.size()
         || opened.modified()? != candidate.modified
     {
-        return Err(io::Error::other("Файл изменился после проверки."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Файл изменился после проверки.",
+        )));
     }
     Ok(())
 }
@@ -745,19 +818,23 @@ pub(crate) fn recheck(
     let source = sources
         .iter()
         .find(|source| source.kind != SourceKind::Review && source.root == candidate.root)
-        .ok_or_else(|| io::Error::other("источник очистки больше не доступен"))?;
+        .ok_or_else(|| {
+            io::Error::other(crate::i18n::text("источник очистки больше не доступен"))
+        })?;
     let parent = candidate
         .path
         .parent()
-        .ok_or_else(|| io::Error::other("папка файла недоступна"))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("папка файла недоступна")))?;
     if (!nested_source(source.kind) && parent != source.root)
         || is_excluded(&candidate.path, exclusions)
     {
-        return Err(io::Error::other("расположение защищено"));
+        return Err(io::Error::other(crate::i18n::text("расположение защищено")));
     }
     let directories = directory_chain(&source.root, parent)?;
     if directories.as_slice() != candidate.directories.as_ref() {
-        return Err(io::Error::other("папка изменилась после проверки"));
+        return Err(io::Error::other(crate::i18n::text(
+            "папка изменилась после проверки",
+        )));
     }
     let rules = rules::current();
     let fresh = inspect(
@@ -769,9 +846,9 @@ pub(crate) fn recheck(
         SystemTime::now(),
     )?;
     if fresh.and_then(|row| row.candidate).as_ref() != Some(candidate) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "файл изменился или больше не соответствует правилу",
-        ));
+        )));
     }
     Ok(())
 }
@@ -1159,6 +1236,30 @@ mod tests {
         assert_eq!(status(&report, "hidden.tmp"), expected);
         assert_eq!(status(&report, "photo.tmp"), Status::Protected);
         assert_eq!(status(&report, "notes.docx.tmp"), Status::Protected);
+    }
+
+    #[test]
+    fn saved_plan_refuses_replacements_and_ignores_new_files() {
+        let dir = crate::platform::test_tempdir();
+        let file = dir.path().join("0000000000000001_0");
+        fs::write(&file, cache_entry()).unwrap();
+        let current = || {
+            review(
+                dir.path(),
+                SourceKind::ChromiumApp,
+                &[],
+                &AtomicBool::new(false),
+            )
+        };
+        let plan = ReadyPlan::from_report(&current());
+        assert_eq!(plan.summary().0, 1);
+        fs::rename(&file, dir.path().join("saved-old")).unwrap();
+        fs::write(&file, cache_entry()).unwrap();
+        fs::write(dir.path().join("0000000000000002_0"), cache_entry()).unwrap();
+        let ready = plan.review(current());
+        assert_eq!(ready.rows.len(), 1);
+        assert_eq!(ready.rows[0].path, file);
+        assert!(ready.rows[0].candidate().is_none());
     }
 
     #[test]

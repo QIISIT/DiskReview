@@ -77,10 +77,52 @@ pub fn clean_confirmed(
     items: &[Candidate],
     stop: &AtomicBool,
     mode: RemovalMode,
+    progress: impl FnMut(usize, usize),
+) -> Result<Batch, String> {
+    clean_items(items, stop, mode, progress, false)
+}
+
+pub fn clean_scheduled(report: &scan::Report) -> Result<Batch, String> {
+    let items: Vec<_> = report
+        .rows
+        .iter()
+        .filter(|r| {
+            !r.manual
+                && matches!(
+                    r.category,
+                    scan::Category::Temporary
+                        | scan::Category::WebCache
+                        | scan::Category::CodeCache
+                        | scan::Category::ApplicationCache
+                )
+        })
+        .filter_map(scan::Row::candidate)
+        .cloned()
+        .collect();
+    clean_items(
+        &items,
+        &AtomicBool::new(false),
+        RemovalMode::Trash,
+        |_, _| {},
+        true,
+    )
+}
+fn clean_items(
+    items: &[Candidate],
+    stop: &AtomicBool,
+    mode: RemovalMode,
     mut progress: impl FnMut(usize, usize),
+    scheduled: bool,
 ) -> Result<Batch, String> {
     let mut state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
+    if scheduled
+        && !(state.read_schedule().map_err(|e| e.to_string())?.enabled
+            && state.auto_safe().map_err(|e| e.to_string())?)
+    {
+        return Ok(Batch::default());
+    }
+    state.scheduled_operation = scheduled;
     let apps: BTreeSet<_> = items.iter().filter_map(|item| item.browser).collect();
     let interval = Duration::from_secs(1);
     let mut last_probe = None;
@@ -104,9 +146,10 @@ pub fn clean_confirmed(
                 last_probe = Some(Instant::now());
             }
             match &running {
-                Ok(apps) if apps.contains(app) => {
-                    Err(format!("Закройте {app} и повторите перенос."))
-                }
+                Ok(apps) if apps.contains(app) => Err(localized_format!(
+                    "Закройте {app} и повторите перенос.",
+                    app = app
+                )),
                 Ok(_) => Ok(()),
                 Err(reason) => Err(reason.clone()),
             }
@@ -184,13 +227,15 @@ pub fn remove_personal_file(
 fn recheck_personal(file: &PersonalFile, exclusions: &[PathBuf]) -> io::Result<()> {
     let candidate = &file.0;
     if scan::is_excluded(candidate.path(), exclusions) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Путь защищён пользовательским исключением.",
-        ));
+        )));
     }
     let (current, personal) = scan::personal_snapshot(candidate.path())?;
     if current != *candidate || personal != file.1 {
-        return Err(io::Error::other("Файл изменился после подтверждения."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Файл изменился после подтверждения.",
+        )));
     }
     Ok(())
 }
@@ -200,7 +245,7 @@ pub(crate) fn ensure_cache_apps_closed(apps: &BTreeSet<&str>) -> Result<(), Stri
     if running.is_empty() {
         return Ok(());
     }
-    Err(format!(
+    Err(localized_format!(
         "Закройте следующие приложения и повторите перенос. {}",
         running.into_iter().collect::<Vec<_>>().join(", ")
     ))
@@ -210,8 +255,12 @@ fn running_cache_apps<'a>(apps: &BTreeSet<&'a str>) -> Result<BTreeSet<&'a str>,
     if apps.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let processes = platform::process_names()
-        .map_err(|error| format!("Не удалось проверить, закрыты ли приложения. {error}"))?;
+    let processes = platform::process_names().map_err(|error| {
+        localized_format!(
+            "Не удалось проверить, закрыты ли приложения. {error}",
+            error = error
+        )
+    })?;
     Ok(apps
         .iter()
         .copied()
@@ -312,17 +361,22 @@ pub(crate) fn process(
                         RemovalMode::Trash => {
                             (Outcome::Moved, "Передано системной корзине.".into())
                         }
-                        RemovalMode::Permanent => {
-                            (Outcome::Deleted, "Удалено безвозвратно.".into())
-                        }
+                        RemovalMode::Permanent => (
+                            Outcome::Deleted,
+                            crate::i18n::text("Удалено безвозвратно.").into(),
+                        ),
                     }
                 }
                 (Err(error), Ok(meta)) if same_entry(candidate, &meta) => {
                     (Outcome::Failed, format!("Файл остался на месте. {error}"))
                 }
+                (Err(error), Ok(meta)) if same_entry(candidate, &meta) => (
+                    Outcome::Failed,
+                    localized_format!("Файл остался на месте. {error}", error = error),
+                ),
                 (result, _) => (
                     Outcome::Verify,
-                    format!(
+                    localized_format!(
                         "Проверьте исходный путь и корзину. {}",
                         result.err().map(|e| e.to_string()).unwrap_or_default()
                     ),
@@ -333,7 +387,7 @@ pub(crate) fn process(
     if let Err(error) = state.cleanup_finish(id, outcome, &message) {
         return result(
             Outcome::Verify,
-            format!("Не удалось записать итог: {error}"),
+            localized_format!("Не удалось записать итог: {error}", error = error),
         );
     }
     result(outcome, message)

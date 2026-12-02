@@ -23,12 +23,12 @@ pub enum Category {
 impl Category {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Recent => "Недавние файлы",
-            Self::JumpLists => "Списки переходов",
-            Self::Explorer => "История Проводника и «Выполнить»",
-            Self::Thumbnails => "Кэш эскизов",
-            Self::History => "История браузеров",
-            Self::Cookies => "Cookies браузеров",
+            Self::Recent => crate::i18n::text("Недавние файлы"),
+            Self::JumpLists => crate::i18n::text("Списки переходов"),
+            Self::Explorer => crate::i18n::text("История Проводника и «Выполнить»"),
+            Self::Thumbnails => crate::i18n::text("Кэш эскизов"),
+            Self::History => crate::i18n::text("История браузеров"),
+            Self::Cookies => crate::i18n::text("Cookies браузеров"),
         }
     }
 }
@@ -133,9 +133,9 @@ fn snapshot(path: &Path, kind: FileKind) -> io::Result<scan::Candidate> {
             match fs::symlink_metadata(sidecar) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 _ => {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(crate::i18n::text(
                         "База данных имеет активный или незавершённый журнал.",
-                    ));
+                    )));
                 }
             }
         }
@@ -147,16 +147,22 @@ fn snapshot(path: &Path, kind: FileKind) -> io::Result<scan::Candidate> {
         || !meta.is_file()
         || platform::special(&meta)
     {
-        return Err(io::Error::other("Файл изменился во время проверки."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Файл изменился во время проверки.",
+        )));
     }
     let mut bytes = Vec::with_capacity(20);
     file.by_ref().take(20).read_to_end(&mut bytes)?;
     if !kind.signature(&bytes) {
-        return Err(io::Error::other("Формат файла не совпадает с назначением."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Формат файла не совпадает с назначением.",
+        )));
     }
     drop(file);
     if scan::personal_snapshot(path)?.0 != candidate {
-        return Err(io::Error::other("Файл изменился во время проверки."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Файл изменился во время проверки.",
+        )));
     }
     Ok(candidate)
 }
@@ -165,7 +171,7 @@ pub fn scan(selected: &[Category], stop: &AtomicBool) -> Result<Plan, String> {
     if selected.is_empty() {
         return Ok(Plan::default());
     }
-    let base = BaseDirs::new().ok_or("Профиль Windows недоступен.")?;
+    let base = BaseDirs::new().ok_or(crate::i18n::text("Профиль Windows недоступен."))?;
     let state = State::open().map_err(|error| error.to_string())?;
     let exclusions = state.exclusions().map_err(|error| error.to_string())?;
     let mut plan = Plan::default();
@@ -259,7 +265,7 @@ impl Plan {
             if index == MAX_DIRECTORY_ENTRIES || self.files.len() >= MAX_RESULTS {
                 push_note(
                     &mut self.notes,
-                    format!("Лимит проверки: {}", path.display()),
+                    localized_format!("Лимит проверки: {}", path.display()),
                 );
                 break;
             }
@@ -314,7 +320,7 @@ pub fn clean(
         notes: Vec::new(),
     };
     if plan.stopped {
-        return Err("Запустите проверку заново после остановки.".into());
+        return Err(crate::i18n::text("Запустите проверку заново после остановки.").into());
     }
     for item in plan.files {
         if stop.load(Ordering::Relaxed) {
@@ -328,14 +334,18 @@ pub fn clean(
             |mut exclusions| {
                 exclusions.extend(platform::personal_directories());
                 if scan::is_excluded(candidate.path(), &exclusions) {
-                    return Err(io::Error::other("Путь защищён исключением."));
+                    return Err(io::Error::other(crate::i18n::text(
+                        "Путь защищён исключением.",
+                    )));
                 }
                 if let Some(app) = item.browser {
                     operations::ensure_cache_apps_closed(&BTreeSet::from([app]))
                         .map_err(io::Error::other)?;
                 }
                 if snapshot(candidate.path(), item.kind)? != *candidate {
-                    return Err(io::Error::other("Файл изменился после проверки."));
+                    return Err(io::Error::other(crate::i18n::text(
+                        "Файл изменился после проверки.",
+                    )));
                 }
                 Ok(())
             },
@@ -359,12 +369,18 @@ pub fn clean(
             Ok(count) => result.registry_values = count,
             Err(error) => {
                 result.skipped += plan.keys.len();
-                push_note(&mut result.notes, format!("Реестр: {error}"));
+                push_note(
+                    &mut result.notes,
+                    localized_format!("Реестр: {error}", error = error),
+                );
             }
         }
     }
     if stop.load(Ordering::Relaxed) {
-        push_note(&mut result.notes, "Очистка остановлена.".into());
+        push_note(
+            &mut result.notes,
+            crate::i18n::text("Очистка остановлена.").into(),
+        );
     }
     Ok(result)
 }

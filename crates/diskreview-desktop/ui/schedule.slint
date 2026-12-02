@@ -1,10 +1,16 @@
+import { Locale } from "locale.slint";
 import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
+
+import { ConfirmAction } from "system-views.slint";
 
 export component ScanSchedule inherits VerticalLayout {
     in-out property <bool> active;
     in-out property <int> frequency;
     in-out property <string> time;
+    in property <bool> auto-safe;
+    property <bool> confirm-auto;
+    callback change-auto(bool);
     in property <bool> saving;
     in property <bool> available;
     in property <string> status;
@@ -12,12 +18,12 @@ export component ScanSchedule inherits VerticalLayout {
 
     spacing: 15px;
     Text {
-        text: "Быстрая проверка ищет файлы и показывает уведомление. Перенос в корзину требует вашего подтверждения.";
+        text: Locale.text("Быстрая проверка ищет файлы и показывает уведомление. Перенос в корзину требует вашего подтверждения.");
         color: Colors.mute;
         wrap: word-wrap;
     }
     CheckBox {
-        text: "Проверять по расписанию";
+        text: Locale.text("Проверять по расписанию");
         checked <=> root.active;
         enabled: root.available && !root.saving;
     }
@@ -25,16 +31,16 @@ export component ScanSchedule inherits VerticalLayout {
         spacing: 12px;
         VerticalLayout {
             spacing: 4px;
-            Text { text: "Периодичность"; color: Colors.ink; }
+            Text { text: Locale.text("Периодичность"); color: Colors.ink; }
             ComboBox {
-                model: ["Каждый день", "Каждый понедельник"];
+                model: [Locale.text("Каждый день"), Locale.text("Каждый понедельник")];
                 current-index <=> root.frequency;
                 enabled: root.active && root.available && !root.saving;
             }
         }
         VerticalLayout {
             spacing: 4px;
-            Text { text: "Местное время (ЧЧ:ММ)"; color: Colors.ink; }
+            Text { text: Locale.text("Местное время (ЧЧ:ММ)"); color: Colors.ink; }
             LineEdit {
                 text <=> root.time;
                 placeholder-text: "18:00";
@@ -45,12 +51,23 @@ export component ScanSchedule inherits VerticalLayout {
     }
     HorizontalLayout {
         Action {
-            label: "Сохранить";
+            label: Locale.text("Сохранить");
             enabled: !root.saving && root.available;
             primary: true;
             clicked => { root.apply(root.active, root.frequency, root.time); }
         }
         Rectangle { horizontal-stretch: 1; }
+    }
+    Action {
+        label: root.auto-safe ? Locale.text("Отключить автоочистку безопасных категорий") : Locale.text("Включить автоочистку безопасных категорий…");
+        enabled: root.available && !root.saving && !root.confirm-auto;
+        clicked => { if(root.auto-safe) {root.change-auto(false);} else {root.confirm-auto=true;} }
+    }
+    if root.confirm-auto : ConfirmAction {
+        heading: Locale.text("Разрешить перенос по расписанию?");
+        detail: Locale.text("При каждом запуске расписания DiskReview сможет переносить распознанный временный кэш и временные файлы в корзину. Пути сохраняются в журнале. Разрешение действует до отключения.");
+        confirm-label: Locale.text("Разрешить по расписанию"); enabled: !root.saving;
+        confirmed => {root.confirm-auto=false;root.change-auto(true);} cancelled => {root.confirm-auto=false;}
     }
     Text { text: root.status; color: Colors.ink; wrap: word-wrap; }
     Rectangle { vertical-stretch: 1; }
