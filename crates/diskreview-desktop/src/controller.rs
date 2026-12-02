@@ -1,5 +1,5 @@
 use crate::{
-    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, PlanRow,
+    AppWindow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, MapRow, MapTile, PlanRow,
     RegistryRow, ServiceRow, SystemRow,
 };
 #[cfg(windows)]
@@ -11,6 +11,7 @@ use diskreview_core::{
     operations::{self, Batch, Outcome},
     registry_cleanup::{self, RegistryEntry},
     scan::{self, Candidate, Category, Depth, Report, Row, Status},
+    space_map as space,
     state::{Appearance, JournalDecision, JournalEntry, State},
 };
 #[cfg(windows)]
@@ -34,6 +35,9 @@ enum Event {
     Progress(String),
     Scanned(Report, Depth, Option<RegistryScan>),
     RegistryScanned(RegistryScan),
+    MapScanned(std::io::Result<space::Tree>),
+    MapReviewed(space::Review),
+    MapCleaned(Result<Batch, String>),
     #[cfg(windows)]
     PrivacyScanned(Result<privacy::Plan, String>),
     #[cfg(windows)]
@@ -94,7 +98,11 @@ struct Controller {
     inventory: Option<Inventory>,
     inventory_selected: Option<usize>,
     services: Option<ServiceList>,
-    chart_groups: Vec<FileGroup>,
+    map_tree: Option<Arc<space::Tree>>,
+    map_folder: usize,
+    map_selected: Option<usize>,
+    map_page: usize,
+    map_review: Option<space::Review>,
     cleanup_groups: Vec<FileGroup>,
     result_group: Option<FileGroup>,
     registry_entries: Vec<RegistryEntry>,
@@ -389,23 +397,10 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         }
     });
 
-    let app = shared.clone();
-    let weak = window.as_weak();
-    window.on_map_group_requested(move |id| {
-        if let (Some(window), Ok(index)) = (weak.upgrade(), usize::try_from(id)) {
-            let mut ctrl = app.borrow_mut();
-            if let Some(&group) = ctrl.chart_groups.get(index) {
-                ctrl.result_group = Some(group);
-                ctrl.page = 0;
-                ctrl.selected = None;
-                window.set_query("".into());
-                window.set_filter(0);
-                window.set_section(1);
-                window.set_cleanup_files(true);
-                ctrl.refresh_results(&window);
-            }
-        }
-    });
+    if let Some(base) = directories::BaseDirs::new() {
+        window.set_map_path(path_text(Some(base.home_dir())));
+    }
+    bind_map(window, &shared);
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -1050,6 +1045,169 @@ fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             move |_, _| Event::InstallApplied(install::restore(&backup), install::backups(), None),
         );
         window.set_cancelable(false);
+    });
+}
+
+fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_scan(move |path| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) {
+            return;
+        }
+        let path = PathBuf::from(path.trim());
+        controller.launch(
+            &window,
+            "Измеряем размеры папок…",
+            move |stop, send| {
+                Event::MapScanned(space::read(&path, stop, |count| {
+                    let _ = send.try_send(Event::Progress(format!("Проверено записей: {count}.")));
+                }))
+            },
+        );
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_pick(move |id| {
+        let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) else {
+            return;
+        };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) {
+            return;
+        }
+        let valid = match &controller.map_review {
+            Some(review) => id < review.files.len(),
+            None => controller
+                .map_tree
+                .as_ref()
+                .and_then(|tree| tree.node(id))
+                .is_some_and(|entry| entry.parent == Some(controller.map_folder)),
+        };
+        if valid {
+            controller.map_selected = Some(id);
+            controller.render_map(&window);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_navigate(move |action| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) || controller.map_review.is_some() {
+            return;
+        }
+        let Some(tree) = controller.map_tree.as_ref() else {
+            return;
+        };
+        let Some(folder) = tree.node(controller.map_folder) else {
+            return;
+        };
+        match action {
+            0 => {
+                let Some(parent) = folder.parent else { return };
+                controller.map_folder = parent;
+            }
+            1 => {
+                let Some(id) = controller
+                    .map_selected
+                    .filter(|&id| tree.node(id).is_some_and(|node| node.is_dir))
+                else {
+                    return;
+                };
+                controller.map_folder = id;
+            }
+            2 => controller.map_page = controller.map_page.saturating_sub(1),
+            3 if (controller.map_page + 1) * PAGE < folder.children.len() => {
+                controller.map_page += 1
+            }
+            _ => return,
+        }
+        controller.map_selected = None;
+        if action <= 1 {
+            controller.map_page = 0;
+        }
+        controller.render_map(&window);
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_open(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let controller = app.borrow();
+        if !controller.map_available(&window) || controller.map_review.is_some() {
+            return;
+        }
+        if let Some(tree) = &controller.map_tree
+            && let Some(node) = tree.node(controller.map_selected.unwrap_or(controller.map_folder))
+            && let Err(error) = inventory::open_location(&node.path)
+        {
+            window.set_map_note(format!("Расположение недоступно. {error}").into());
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_prepare_review(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) || controller.map_review.is_some() {
+            return;
+        }
+        let Some(tree) = controller.map_tree.clone() else {
+            return;
+        };
+        let id = controller.map_selected.unwrap_or(controller.map_folder);
+        controller.launch(
+            &window,
+            "Подготавливаем выбранные файлы к проверке…",
+            move |stop, _| Event::MapReviewed(space::review(&tree, id, stop)),
+        );
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_back(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) {
+            return;
+        }
+        controller.map_review = None;
+        controller.map_selected = None;
+        window.set_map_note("Размеры на карте соответствуют последнему сканированию.".into());
+        controller.render_map(&window);
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_clean(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) || controller.state.is_none() {
+            return;
+        }
+        let Some(id) = controller.map_selected else {
+            return;
+        };
+        let Some(review) = controller.map_review.as_mut() else {
+            return;
+        };
+        if id >= review.files.len() {
+            return;
+        }
+        let file = review.files.remove(id);
+        controller.map_selected = None;
+        controller.render_map(&window);
+        controller.launch(
+            &window,
+            "Перепроверяем файл перед переносом…",
+            move |stop, _| Event::MapCleaned(file.clean(stop)),
+        );
     });
 }
 
@@ -2069,6 +2227,78 @@ impl Controller {
                     window.set_status(status.into());
                     return;
                 }
+                Ok(Event::MapScanned(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(tree) => {
+                            let result = if tree.stopped {
+                                "Сканирование остановлено, показана часть данных."
+                            } else if tree.limited {
+                                "Достигнут предел сканирования, показана часть данных."
+                            } else {
+                                "Сканирование завершено."
+                            };
+                            let status = format!(
+                                "{result} Записей: {}. Пропущено: {}.",
+                                tree.entries, tree.skipped
+                            );
+                            self.map_tree = Some(Arc::new(tree));
+                            self.map_folder = 0;
+                            self.map_page = 0;
+                            self.map_selected = None;
+                            self.map_review = None;
+                            self.render_map(window);
+                            status
+                        }
+                        Err(error) => format!("Не удалось открыть папку. {error}"),
+                    };
+                    window.set_map_note(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                Ok(Event::MapReviewed(review)) => {
+                    let stopped = job.stop.load(Ordering::Relaxed);
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = if stopped {
+                        "Подготовка к проверке остановлена.".into()
+                    } else {
+                        let limited = if review.limited {
+                            " Показаны первые 500 файлов."
+                        } else {
+                            ""
+                        };
+                        let status = format!(
+                            "Файлов для проверки: {}. Пропущено: {}.{limited}",
+                            review.files.len(),
+                            review.skipped
+                        );
+                        self.map_selected = None;
+                        self.map_review = Some(review);
+                        self.render_map(window);
+                        status
+                    };
+                    window.set_map_note(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                Ok(Event::MapCleaned(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(batch) => batch
+                            .items
+                            .first()
+                            .map(|item| item.message.clone())
+                            .unwrap_or_else(|| "Перенос остановлен.".into()),
+                        Err(error) => error,
+                    };
+                    window.set_map_note(status.as_str().into());
+                    window.set_status(status.into());
+                    self.refresh_journal(window);
+                    return;
+                }
                 Ok(Event::RegistryScanned(result)) => {
                     self.job = None;
                     window.set_busy(false);
@@ -2615,7 +2845,7 @@ impl Controller {
             return;
         }
         if window.get_section() == 8 {
-            self.refresh_chart(window);
+            self.render_map(window);
         }
         if window.get_section() == 1 {
             self.refresh_cleanup_categories(window);
@@ -2717,37 +2947,81 @@ impl Controller {
         )));
     }
 
-    fn refresh_chart(&mut self, window: &AppWindow) {
-        let mut totals = BTreeMap::<FileGroup, (u64, usize, usize)>::new();
-        if let Some(report) = &self.report {
-            for (id, row) in report
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.status != Status::Moved)
-            {
-                let (bytes, count, eligible) = totals.entry(file_group(row)).or_default();
-                *bytes = bytes.saturating_add(row.size);
-                *count += 1;
-                *eligible += usize::from(self.candidate(id).is_some());
-            }
+    fn map_available(&self, window: &AppWindow) -> bool {
+        self.job.is_none() && window.get_section() == 8 && window.get_native_profile()
+    }
+
+    fn render_map(&self, window: &AppWindow) {
+        window.set_map_review(self.map_review.is_some());
+        window.set_map_selected(self.map_selected.map_or(-1, |id| id as i32));
+        if let Some(review) = &self.map_review {
+            let selected = self.map_selected.and_then(|id| review.files.get(id));
+            window.set_map_selection(path_text(selected.map(|file| file.path.as_path())));
+            window.set_map_personal(selected.is_some_and(|file| file.is_personal()));
+            window.set_map_rows(model(review.files.iter().enumerate().map(|(id, file)| {
+                MapRow {
+                    id: id as i32,
+                    title: file.path.display().to_string().into(),
+                    folder: false,
+                    amount: size_text(file.bytes()).into(),
+                }
+            })));
+            return;
         }
-        let mut groups: Vec<_> = totals.into_iter().collect();
-        groups.sort_by_key(|(key, (bytes, _, _))| (std::cmp::Reverse(*bytes), *key));
-        let largest = groups
-            .first()
-            .map_or(1, |(_, (bytes, _, _))| (*bytes).max(1));
-        self.chart_groups = groups.iter().map(|(key, _)| *key).collect();
-        window.set_chart(model(groups.into_iter().enumerate().map(
-            |(id, (key, (bytes, count, eligible)))| ChartRow {
-                id: id as i32,
-                name: group_name(key).into(),
-                amount: size_text(bytes).into(),
-                label: format!("Файлов: {count} · к переносу: {eligible}").into(),
-                ratio: bytes as f32 / largest as f32,
-                available: eligible > 0,
-            },
-        )));
+        let Some(tree) = &self.map_tree else { return };
+        let Some(folder) = tree.node(self.map_folder) else {
+            return;
+        };
+        let selected = self.map_selected.and_then(|id| tree.node(id));
+        if window.get_map_path().is_empty() {
+            window.set_map_path(path_text(Some(&folder.path)));
+        }
+        window.set_map_current(
+            format!("{} · {}", folder.path.display(), size_text(folder.bytes)).into(),
+        );
+        window.set_map_selection(path_text(selected.map(|node| node.path.as_path())));
+        window.set_map_up(folder.parent.is_some());
+        window.set_map_drill(selected.is_some_and(|node| node.is_dir));
+        let pages = folder.children.len().div_ceil(PAGE).max(1);
+        window.set_map_prev(self.map_page > 0);
+        window.set_map_next(self.map_page + 1 < pages);
+        window.set_map_page(if pages > 1 {
+            format!("{} / {pages}", self.map_page + 1).into()
+        } else {
+            "".into()
+        });
+        window.set_map_rows(model(
+            folder
+                .children
+                .iter()
+                .skip(self.map_page * PAGE)
+                .take(PAGE)
+                .filter_map(|&id| {
+                    let node = tree.node(id)?;
+                    Some(MapRow {
+                        id: id as i32,
+                        title: node.name().to_string_lossy().as_ref().into(),
+                        folder: node.is_dir,
+                        amount: size_text(node.bytes).into(),
+                    })
+                }),
+        ));
+        window.set_map_tiles(model(tree.tiles(self.map_folder).into_iter().map(|tile| {
+            let node = tile.id.and_then(|id| tree.node(id));
+            let name = node.map_or_else(
+                || "Остальные файлы".into(),
+                |node| node.name().to_string_lossy(),
+            );
+            MapTile {
+                id: tile.id.map_or(-1, |id| id as i32),
+                title: format!("{name} · {}", size_text(tile.bytes)).into(),
+                left: tile.rect.x as f32,
+                top: tile.rect.y as f32,
+                w: tile.rect.w as f32,
+                h: tile.rect.h as f32,
+                folder: node.is_some_and(|node| node.is_dir),
+            }
+        })));
     }
 
     fn selected_row(&self) -> Option<&Row> {

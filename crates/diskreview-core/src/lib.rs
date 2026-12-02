@@ -22,6 +22,7 @@ pub mod registry_snapshot;
 mod registry_values;
 mod rules;
 pub mod scan;
+pub mod space_map;
 #[cfg(windows)]
 pub mod startup;
 pub mod state;

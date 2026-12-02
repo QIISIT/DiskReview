@@ -1,0 +1,129 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+import { ConfirmAction } from "system-views.slint";
+
+export struct MapRow {
+    id: int,
+    title: string,
+    folder: bool,
+    amount: string,
+}
+
+export struct MapTile {
+    id: int,
+    title: string,
+    left: float,
+    top: float,
+    w: float,
+    h: float,
+    folder: bool,
+}
+
+export component FolderMap inherits VerticalLayout {
+    in property <string> current;
+    in property <string> status;
+    in property <string> selected-path;
+    in property <string> page;
+    in property <bool> can-prev;
+    in property <bool> can-next;
+    in property <bool> can-up;
+    in property <bool> can-drill;
+    in property <bool> busy;
+    in property <bool> reviewing;
+    in property <bool> personal;
+    in property <int> selected: -1;
+    in property <[MapRow]> rows;
+    in property <[MapTile]> tiles;
+    in-out property <string> path;
+    property <bool> confirm;
+
+    callback scan(string);
+    callback pick(int);
+    callback navigate(int);
+    callback open();
+    callback review();
+    callback back();
+    callback clean();
+
+    spacing: 8px;
+    if !root.reviewing : HorizontalLayout {
+        spacing: 6px;
+        LineEdit {
+            placeholder-text: "Абсолютный путь к папке или диску";
+            enabled: !root.busy; horizontal-stretch: 1; text <=> root.path;
+            accepted => { if (!root.busy && self.text != "") { root.scan(self.text); } }
+        }
+        Action { label: "Построить карту"; enabled: !root.busy && root.path != ""; clicked => { root.scan(root.path); } }
+    }
+    if !root.reviewing && root.current != "" : HorizontalLayout {
+        spacing: 6px;
+        Action { label: "Вверх"; enabled: !root.busy && root.can-up; clicked => { root.navigate(0); } }
+        Text { text: root.current; horizontal-stretch: 1; color: Colors.ink; overflow: elide; vertical-alignment: center; }
+    }
+    if root.reviewing : Action { label: "К карте"; enabled: !root.busy; clicked => { root.confirm = false; root.back(); } }
+    Text { text: root.status; color: Colors.mute; wrap: word-wrap; }
+    if !root.reviewing && root.tiles.length > 0 : Rectangle {
+        min-height: 145px;
+        preferred-height: 230px;
+        vertical-stretch: 3;
+        clip: true;
+        for item in root.tiles : Rectangle {
+            x: item.left * parent.width;
+            y: item.top * parent.height;
+            width: item.w * parent.width;
+            height: item.h * parent.height;
+            background: root.selected == item.id && item.id >= 0 ? Colors.accent :
+                (item.folder ? Colors.line : Colors.background-base);
+            border-width: 1px;
+            border-color: Colors.mute;
+            clip: true;
+            Text {
+                x: 6px; width: parent.width - 12px;
+                visible: parent.width > 55px && parent.height > 21px;
+                text: item.title; overflow: elide; color: Colors.ink;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                enabled: item.id >= 0 && !root.busy;
+                clicked => { root.pick(item.id); }
+            }
+        }
+    }
+    ListView {
+        vertical-stretch: 2;
+        for row in root.rows : Action {
+            height: 34px; start-aligned: true; active: root.selected == row.id;
+            enabled: !root.busy;
+            label: row.title + " · " + row.amount + (row.folder ? " · Папка" : "");
+            clicked => { root.confirm = false; root.pick(row.id); }
+        }
+    }
+    if !root.reviewing && root.page != "" : HorizontalLayout {
+        spacing: 6px;
+        Action { label: "Назад"; enabled: root.can-prev && !root.busy; clicked => { root.navigate(2); } }
+        Text { text: root.page; color: Colors.mute; vertical-alignment: center; }
+        Action { label: "Далее"; enabled: root.can-next && !root.busy; clicked => { root.navigate(3); } }
+    }
+    if root.selected-path != "" : Text {
+        text: root.selected-path; color: Colors.ink; wrap: char-wrap;
+    }
+    if !root.reviewing && root.current != "" : HorizontalLayout {
+        spacing: 6px;
+        Action { label: "Войти в папку"; enabled: root.can-drill && !root.busy; clicked => { root.navigate(1); } }
+        Action { label: "Открыть расположение"; enabled: !root.busy; clicked => { root.open(); } }
+        Action { label: "Отправить на проверку"; enabled: !root.busy; clicked => { root.review(); } }
+    }
+    if root.reviewing && root.selected >= 0 && !root.confirm : Action {
+        label: "Перенести в корзину…"; enabled: !root.busy;
+        clicked => { root.confirm = true; }
+    }
+    if root.reviewing && root.confirm : ConfirmAction {
+        heading: "Перенести выбранный файл в корзину?";
+        detail: root.personal ? "Это может быть личный файл. DiskReview сначала перепроверит файл и исключения." :
+            "DiskReview сначала перепроверит файл и исключения.";
+        confirm-label: "Подтвердить перенос";
+        enabled: !root.busy;
+        confirmed => { root.confirm = false; root.clean(); }
+        cancelled => { root.confirm = false; }
+    }
+}
