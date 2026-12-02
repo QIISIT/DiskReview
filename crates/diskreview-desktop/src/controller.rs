@@ -33,6 +33,10 @@ type RegistryScan = Result<Vec<RegistryEntry>, String>;
 
 enum Event {
     PlanExpired,
+    #[cfg(windows)]
+    ServicingScan(Result<Vec<maintenance::update_leftovers::Estimate>, String>),
+    #[cfg(windows)]
+    ServicingDone(Result<String, String>),
     Progress(String),
     Scanned(Report, Depth, Option<RegistryScan>),
     RegistryScanned(RegistryScan),
@@ -91,6 +95,8 @@ type FileGroup = (Category, &'static str);
 
 #[derive(Default)]
 struct Controller {
+    #[cfg(windows)]
+    servicing: Vec<maintenance::update_leftovers::Estimate>,
     state: Option<State>,
     exclusions: Vec<PathBuf>,
     report: Option<Report>,
@@ -445,6 +451,55 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             }
         }
     });
+
+    #[cfg(windows)]
+    {
+        let app = shared.clone();
+        let weak = window.as_weak();
+        window.on_servicing_scan(move || {
+            let Some(window) = weak.upgrade() else { return };
+            let mut c = app.borrow_mut();
+            if c.job.is_some() || window.get_section() != 15 {
+                return;
+            }
+            c.servicing.clear();
+            window.set_servicing_rows(Default::default());
+            c.launch(
+                &window,
+                "Оцениваем размеры…",
+                |stop, send| {
+                    Event::ServicingScan(
+                        maintenance::update_leftovers::scan(&stop, |name| {
+                            let _ = send.try_send(Event::Progress(name.into()));
+                        })
+                        .map_err(|e| e.to_string()),
+                    )
+                },
+            );
+        });
+        let app = shared.clone();
+        let weak = window.as_weak();
+        window.on_servicing_apply(move |i| {
+            let Some(window) = weak.upgrade() else { return };
+            let mut c = app.borrow_mut();
+            if c.job.is_some() || window.get_section() != 15 {
+                return;
+            }
+            let Some(e) = usize::try_from(i).ok().and_then(|i| c.servicing.get(i)) else {
+                return;
+            };
+            if !e.present && !e.partial {
+                return;
+            }
+            let source = e.source;
+            c.launch(
+                &window,
+                "Запускаем средство обслуживания Windows…",
+                move |_, _| Event::ServicingDone(maintenance::update_leftovers::apply(source)),
+            );
+            window.set_cancelable(false);
+        });
+    }
 
     #[cfg(windows)]
     bind_privacy(window, &shared);
@@ -2401,6 +2456,53 @@ impl Controller {
                     };
                     window.set_map_note(status.as_str().into());
                     window.set_status(status.into());
+                    self.refresh_journal(window);
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::ServicingScan(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    match result {
+                        Ok(rows) => {
+                            self.servicing = rows;
+                            window.set_servicing_rows(model(self.servicing.iter().map(|r| {
+                                format!(
+                                    "{} · {}",
+                                    r.source.title(),
+                                    if r.partial {
+                                        format!("не менее {} (неполные данные)", size_text(r.bytes))
+                                    } else if r.present {
+                                        size_text(r.bytes)
+                                    } else {
+                                        "не найдено".into()
+                                    }
+                                )
+                                .into()
+                            })));
+                            window.set_servicing_warnings(model(self.servicing.iter().map(|r| {
+                                if r.present || r.partial {
+                                    r.source.warning().into()
+                                } else {
+                                    "".into()
+                                }
+                            })));
+                            window.set_status(
+                                "Размеры рассчитаны. Окончательный объём определяет Windows."
+                                    .into(),
+                            );
+                        }
+                        Err(e) => window.set_status(e.into()),
+                    }
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::ServicingDone(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let msg = result.unwrap_or_else(|e| e);
+                    self.maintenance_notes.push(msg.clone());
+                    window.set_status(msg.into());
                     self.refresh_journal(window);
                     return;
                 }
