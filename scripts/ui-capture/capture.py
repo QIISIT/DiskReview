@@ -19,15 +19,20 @@ def write_png(raw):
     pixels = data[8:]
     if width < 750 or height < 550 or len(pixels) != 4 * width * height:
         raise ValueError(f"Invalid rendering dimensions in {raw}")
-    stride = width * 4
-    rows = b"".join(b"\x00" + pixels[i:i + stride] for i in range(0, len(pixels), stride))
+    # The software renderer stores display RGB in an opaque native surface.
+    # Its fourth byte is unused on some platforms, including X11 and Windows.
+    rgb = bytearray(width * height * 3)
+    for channel in range(3):
+        rgb[channel::3] = pixels[channel::4]
+    stride = width * 3
+    rows = b"".join(b"\x00" + rgb[i:i + stride] for i in range(0, len(rgb), stride))
 
     def chunk(tag, value):
         return struct.pack(">I", len(value)) + tag + value + struct.pack(">I", zlib.crc32(tag + value))
 
     raw.with_suffix(".png").write_bytes(
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 6, 0, 0, 0))
+        + chunk(b"IHDR", struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(rows, 9))
         + chunk(b"IEND", b"")
     )

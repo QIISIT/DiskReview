@@ -20,7 +20,7 @@
 
 **DiskReview** показывает, какие файлы занимают место в проверяемых каталогах Windows и Linux. Можно изучить причины классификации, выбрать нужные пути и сверить полный план перед отправкой в системную корзину.
 
-![Главное окно DiskReview](docs/images/screenshot.png)
+![Главное окно DiskReview](docs/images/navigation/windows/after/overview.png)
 <p align="center"><i>Главный экран DiskReview</i></p>
 
 [![Rust](https://img.shields.io/badge/made%20with-Rust-e8453c?style=for-the-badge)](docs/DEVELOPMENT.md)
@@ -28,6 +28,8 @@
 [![Скачать](https://img.shields.io/github/v/release/QIISIT/DiskReview?style=for-the-badge&label=download&color=3a7bd5)](https://github.com/QIISIT/DiskReview/releases/latest)
 
 ## Разделы главного окна
+
+[Снимки всех разделов на Windows и Linux](docs/navigation.md)
 
 На боковой панели доступны обзор диска, очистка, реестр, автозапуск и службы, программы, карта диска, следы активности и история с восстановлением. Список под заголовком открывает инструменты раздела. В Linux разделы реестра и следов показывают, для какой системы они предназначены. Оформление, язык, фоновые проверки, исключения и обновления находятся в настройках.
 
