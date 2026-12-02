@@ -93,8 +93,31 @@ pub struct Prepared {
     digest: String,
 }
 
+#[cfg(target_os = "windows")]
+const RELEASES_PAGE: &str = "https://github.com/QIISIT/DiskReview/releases/latest";
+
+pub fn disabled_message() -> &'static str {
+    diskreview_core::i18n::text(
+        "Обновления Windows в приложении отключены. В этой сборке нет доверенного отпечатка издателя. Загрузите выпуск вручную с GitHub.",
+    )
+}
+
+pub fn publisher_disabled() -> bool {
+    #[cfg(target_os = "windows")]
+    return platform::publisher_disabled();
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+pub fn open_releases() -> io::Result<()> {
+    #[cfg(target_os = "windows")]
+    return platform::open_releases();
+    #[cfg(not(target_os = "windows"))]
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 pub fn target() -> Option<Target> {
-    if !cfg!(target_arch = "x86_64") {
+    if !cfg!(target_arch = "x86_64") || publisher_disabled() {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
@@ -208,6 +231,9 @@ fn curl(seconds: u32, max_bytes: u64) -> Result<Command, String> {
 }
 
 pub fn download(target: Target, release: Release) -> Result<Prepared, String> {
+    if publisher_disabled() {
+        return Err(disabled_message().into());
+    }
     let asset = release.asset.ok_or(diskreview_core::i18n::text(
         "Для этой установки нет подходящего выпуска.",
     ))?;
@@ -298,6 +324,9 @@ pub fn take_notice() -> Option<&'static str> {
     }
     let notice = match fs::read_to_string(&path).ok()?.as_str() {
         "ok" => diskreview_core::i18n::text("DiskReview успешно обновлён."),
+        "restored" => diskreview_core::i18n::text(
+            "Установка обновления завершилась с ошибкой. Предыдущая версия восстановлена.",
+        ),
         "failed" => diskreview_core::i18n::text(
             "Не удалось установить обновление DiskReview. Повторите проверку в настройках.",
         ),

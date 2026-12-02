@@ -339,6 +339,8 @@ export component AppWindow inherits Window {
     in property <bool> update-installable;
     in property <string> update-version;
     in property <string> update-status;
+    in property <string> update-disabled-message;
+    callback update_open_releases();
     in property <[string]> servicing-rows;
     in property <[string]> servicing-warnings;
     callback servicing_scan();
@@ -848,6 +850,8 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     version: root.update-version;
                     status: root.update-status;
+                    disabled-message: root.update-disabled-message;
+                    open-releases => { root.update_open_releases(); }
                     auto <=> root.update-auto;
                     auto-available: root.update-auto-available;
                     checking: root.update-busy;
