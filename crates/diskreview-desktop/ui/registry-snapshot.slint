@@ -1,0 +1,78 @@
+import { ComboBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+
+export component RegistrySnapshots inherits VerticalLayout {
+    in property <[string]> snapshots;
+    in property <[string]> lines;
+    in property <bool> has-diff;
+    in property <bool> busy;
+    in property <string> status;
+    callback back();
+    callback capture(string);
+    callback compare(int, int);
+    callback clear-diff();
+    callback export-file(int, string);
+
+    spacing: 8px;
+    HorizontalLayout {
+        Action { label: "К реестру"; enabled: !root.busy; clicked => { root.back(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Action {
+            label: "Сделать снимок";
+            enabled: !root.busy && branches.text != "";
+            clicked => { root.capture(branches.text); }
+        }
+    }
+    Text { text: "Введите по одному полному пути раздела на строку."; color: Colors.mute; }
+    branches := TextEdit {
+        height: 76px;
+        enabled: !root.busy;
+        text: "HKCU\\Software\\DiskReview";
+    }
+    Text {
+        text: "Снимки могут содержать конфиденциальные данные. Экспортируйте их в папку, которой доверяете.";
+        color: Colors.mute; wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        older := ComboBox {
+            model: root.snapshots; enabled: !root.busy && root.snapshots.length > 0;
+            selected => { root.clear-diff(); }
+        }
+        newer := ComboBox {
+            model: root.snapshots; enabled: !root.busy && root.snapshots.length > 0;
+            selected => { root.clear-diff(); }
+        }
+        Action {
+            label: "Сравнить старый → новый";
+            enabled: !root.busy && older.current-index >= 0 && newer.current-index >= 0 &&
+                older.current-index != newer.current-index;
+            clicked => { root.compare(older.current-index, newer.current-index); }
+        }
+    }
+    Text { text: root.status; color: Colors.mute; wrap: word-wrap; }
+    ListView {
+        vertical-stretch: 1;
+        for line in root.lines : Text {
+            text: line; min-height: 25px; wrap: char-wrap; color: Colors.ink;
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        destination := LineEdit {
+            placeholder-text: "Абсолютный путь к новому файлу";
+            enabled: !root.busy;
+            horizontal-stretch: 1;
+        }
+        Action {
+            label: "Экспорт нового снимка";
+            enabled: !root.busy && newer.current-index >= 0 && destination.text != "";
+            clicked => { root.export-file(newer.current-index, destination.text); }
+        }
+        Action {
+            label: "Экспорт сравнения";
+            enabled: !root.busy && root.has-diff && destination.text != "";
+            clicked => { root.export-file(-1, destination.text); }
+        }
+    }
+}

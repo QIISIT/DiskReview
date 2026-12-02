@@ -13,6 +13,8 @@ mod platform;
 mod recycle;
 pub mod registry_cleanup;
 #[cfg(windows)]
+pub mod registry_snapshot;
+#[cfg(windows)]
 mod registry_values;
 mod rules;
 pub mod scan;
