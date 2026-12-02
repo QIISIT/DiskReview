@@ -241,7 +241,7 @@ pub(super) fn checked(
         Err(e) if restoring && e.kind() == io::ErrorKind::NotFound => Ok(key),
         Ok(raw)
             if !restoring
-                && raw.vtype as u32 == r.kind
+                && raw.vtype.clone() as u32 == r.kind
                 && raw.bytes.as_ref() == r.data
                 && stale(entry, roots) =>
         {
