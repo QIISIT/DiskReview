@@ -4,6 +4,8 @@
 compile_error!("DiskReview supports Linux and Windows");
 
 pub mod custom_rules;
+#[cfg(windows)]
+pub mod install_monitor;
 pub mod inventory;
 pub mod maintenance;
 pub mod operations;
@@ -13,9 +15,14 @@ mod platform;
 mod recycle;
 pub mod registry_cleanup;
 #[cfg(windows)]
+pub mod registry_editor;
+#[cfg(windows)]
+pub mod registry_snapshot;
+#[cfg(windows)]
 mod registry_values;
 mod rules;
 pub mod scan;
+pub mod space_map;
 #[cfg(windows)]
 pub mod startup;
 pub mod state;

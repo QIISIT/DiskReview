@@ -1,9 +1,9 @@
 use crate::{
-    AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, PlanRow,
+    AppWindow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, MapRow, MapTile, PlanRow,
     RegistryRow, ServiceRow, SystemRow,
 };
 #[cfg(windows)]
-use diskreview_core::privacy;
+use crate::{EditorRow, InstallRow};
 use diskreview_core::{
     custom_rules::CustomRule,
     inventory::{self, Inventory},
@@ -11,7 +11,12 @@ use diskreview_core::{
     operations::{self, Batch, Outcome},
     registry_cleanup::{self, RegistryEntry},
     scan::{self, Candidate, Category, Depth, Report, Row, Status},
+    space_map as space,
     state::{Appearance, JournalDecision, JournalEntry, State},
+};
+#[cfg(windows)]
+use diskreview_core::{
+    install_monitor as install, privacy, registry_editor as editor, registry_snapshot as snapshots,
 };
 use slint::{Color, ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
@@ -30,10 +35,41 @@ enum Event {
     Progress(String),
     Scanned(Report, Depth, Option<RegistryScan>),
     RegistryScanned(RegistryScan),
+    MapScanned(std::io::Result<space::Tree>),
+    MapReviewed(space::Review),
+    MapCleaned(Result<Batch, String>),
     #[cfg(windows)]
     PrivacyScanned(Result<privacy::Plan, String>),
     #[cfg(windows)]
     PrivacyApplied(Result<(String, Vec<String>), String>),
+    #[cfg(windows)]
+    SnapshotsListed(
+        Result<Vec<snapshots::SavedSnapshot>, String>,
+        Option<String>,
+    ),
+    #[cfg(windows)]
+    SnapshotsCompared(Result<snapshots::Difference, String>),
+    #[cfg(windows)]
+    SnapshotExported(Result<(), String>),
+    #[cfg(windows)]
+    EditorSearched(Result<editor::Matches, String>),
+    #[cfg(windows)]
+    EditorBackups(Result<Vec<editor::Backup>, String>, String),
+    #[cfg(windows)]
+    InstallStarted(Result<install::Watch, String>),
+    #[cfg(windows)]
+    InstallFinished(Result<install::Report, String>),
+    #[cfg(windows)]
+    InstallLoaded(
+        Result<Option<install::Report>, String>,
+        Result<Vec<PathBuf>, String>,
+    ),
+    #[cfg(windows)]
+    InstallApplied(
+        Result<String, String>,
+        Result<Vec<PathBuf>, String>,
+        Option<usize>,
+    ),
     RegistryApplied(Result<String, String>, RegistryScan),
     InventoryUpdated(Inventory),
     Services(Result<ServiceList, String>),
@@ -62,7 +98,11 @@ struct Controller {
     inventory: Option<Inventory>,
     inventory_selected: Option<usize>,
     services: Option<ServiceList>,
-    chart_groups: Vec<FileGroup>,
+    map_tree: Option<Arc<space::Tree>>,
+    map_folder: usize,
+    map_selected: Option<usize>,
+    map_page: usize,
+    map_review: Option<space::Review>,
     cleanup_groups: Vec<FileGroup>,
     result_group: Option<FileGroup>,
     registry_entries: Vec<RegistryEntry>,
@@ -72,6 +112,22 @@ struct Controller {
     privacy_plan: Option<privacy::Plan>,
     #[cfg(windows)]
     privacy_backups: Vec<PathBuf>,
+    #[cfg(windows)]
+    snapshots: Vec<snapshots::SavedSnapshot>,
+    #[cfg(windows)]
+    snapshot_diff: Option<Arc<snapshots::Difference>>,
+    #[cfg(windows)]
+    editor_entries: Vec<editor::Entry>,
+    #[cfg(windows)]
+    editor_backups: Vec<editor::Backup>,
+    #[cfg(windows)]
+    install_watch: Option<Arc<install::Watch>>,
+    #[cfg(windows)]
+    install_report: Option<install::Report>,
+    #[cfg(windows)]
+    install_backups: Vec<PathBuf>,
+    #[cfg(windows)]
+    install_cleaned: BTreeSet<usize>,
     pending: Option<Action>,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
@@ -301,28 +357,50 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 4 => controller.refresh_journal(&window),
                 6 | 7 => controller.refresh_inventory(&window),
                 9 => controller.refresh_registry(&window),
+                #[cfg(windows)]
+                14 if controller.job.is_none()
+                    && controller.install_report.is_none()
+                    && controller.install_watch.is_none() =>
+                {
+                    controller.launch(
+                        &window,
+                        "Загружаем последний отчёт…",
+                        |_, _| Event::InstallLoaded(install::latest(), install::backups()),
+                    );
+                    window.set_cancelable(false);
+                }
+                #[cfg(windows)]
+                13 if controller.job.is_none() => {
+                    controller.clear_editor(&window);
+                    controller.launch(
+                        &window,
+                        "Загружаем копии реестра…",
+                        |_, _| {
+                            Event::EditorBackups(
+                                editor::backups(),
+                                "Введите путь раздела и запрос.".into(),
+                            )
+                        },
+                    );
+                    window.set_cancelable(false);
+                }
+                #[cfg(windows)]
+                12 if controller.job.is_none() => {
+                    controller.clear_snapshot_diff(&window);
+                    controller.launch(&window, "Загружаем снимки…", |_, _| {
+                        Event::SnapshotsListed(snapshots::list(), None)
+                    });
+                    window.set_cancelable(false);
+                }
                 _ => {}
             }
         }
     });
 
-    let app = shared.clone();
-    let weak = window.as_weak();
-    window.on_map_group_requested(move |id| {
-        if let (Some(window), Ok(index)) = (weak.upgrade(), usize::try_from(id)) {
-            let mut ctrl = app.borrow_mut();
-            if let Some(&group) = ctrl.chart_groups.get(index) {
-                ctrl.result_group = Some(group);
-                ctrl.page = 0;
-                ctrl.selected = None;
-                window.set_query("".into());
-                window.set_filter(0);
-                window.set_section(1);
-                window.set_cleanup_files(true);
-                ctrl.refresh_results(&window);
-            }
-        }
-    });
+    if let Some(base) = directories::BaseDirs::new() {
+        window.set_map_path(path_text(Some(base.home_dir())));
+    }
+    bind_map(window, &shared);
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -356,6 +434,12 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
 
     #[cfg(windows)]
     bind_privacy(window, &shared);
+    #[cfg(windows)]
+    bind_snapshots(window, &shared);
+    #[cfg(windows)]
+    bind_editor(window, &shared);
+    #[cfg(windows)]
+    bind_install(window, &shared);
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -695,6 +779,435 @@ fn bind_privacy(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             },
         );
         window.set_cancelable(false);
+    });
+}
+
+#[cfg(windows)]
+fn bind_snapshots(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_snapshot_clear_diff(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().clear_snapshot_diff(&window);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_snapshot_capture(move |branches| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 12 || !window.get_native_windows() {
+            return;
+        }
+        controller.clear_snapshot_diff(&window);
+        let branches = branches.to_string();
+        controller.launch(
+            &window,
+            "Читаем выбранные разделы…",
+            move |stop, _| {
+                let result = snapshots::capture(&branches, stop);
+                let message = match result {
+                    Ok(_) => "Снимок сохранён.".into(),
+                    Err(error) => error,
+                };
+                Event::SnapshotsListed(snapshots::list(), Some(message))
+            },
+        );
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_snapshot_compare(move |older, newer| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 12 || older == newer {
+            return;
+        }
+        let (Some(older), Some(newer)) = (
+            controller.snapshots.get(older as usize).cloned(),
+            controller.snapshots.get(newer as usize).cloned(),
+        ) else {
+            return;
+        };
+        controller.clear_snapshot_diff(&window);
+        controller.launch(
+            &window,
+            "Сравниваем снимки…",
+            move |_, _| Event::SnapshotsCompared(snapshots::compare(&older, &newer)),
+        );
+        window.set_cancelable(false);
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_snapshot_export(move |index, destination| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 12 {
+            return;
+        }
+        let path = PathBuf::from(destination.trim());
+        let saved = controller.snapshots.get(index as usize).cloned();
+        let diff = controller.snapshot_diff.clone();
+        if saved.is_none() && (index != -1 || diff.is_none()) {
+            return;
+        }
+        controller.launch(
+            &window,
+            "Сохраняем экспорт…",
+            move |_, _| {
+                let result = match (saved, diff) {
+                    (Some(saved), _) => snapshots::export_snapshot(&saved, &path),
+                    (None, Some(diff)) => snapshots::export_difference(&diff, &path),
+                    _ => Err("Выберите данные для экспорта.".into()),
+                };
+                Event::SnapshotExported(result)
+            },
+        );
+        window.set_cancelable(false);
+    });
+}
+
+#[cfg(windows)]
+fn bind_editor(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_editor_search(move |branch, query| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 13 || !window.get_native_windows() {
+            return;
+        }
+        controller.clear_editor(&window);
+        let branch = branch.to_string();
+        let query = query.to_string();
+        controller.launch(
+            &window,
+            "Ищем параметры в выбранном разделе…",
+            move |stop, _| Event::EditorSearched(editor::search(&branch, &query, stop)),
+        );
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_editor_write(move |id, input| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 13 {
+            return;
+        }
+        let Some(entry) = controller.editor_entries.get(id as usize).cloned() else {
+            return;
+        };
+        controller.clear_editor(&window);
+        let input = input.to_string();
+        controller.launch(
+            &window,
+            "Сохраняем копию и изменение…",
+            move |_, _| {
+                let message = editor::write(&entry, &input)
+                    .map(|()| "Значение изменено.".to_owned())
+                    .unwrap_or_else(|error| error);
+                Event::EditorBackups(editor::backups(), message)
+            },
+        );
+        window.set_cancelable(false);
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_editor_undo(move |id| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 13 {
+            return;
+        }
+        let Some(backup) = controller.editor_backups.get(id as usize).cloned() else {
+            return;
+        };
+        controller.clear_editor(&window);
+        controller.launch(
+            &window,
+            "Восстанавливаем прежнее значение…",
+            move |_, _| {
+                let message = editor::undo(&backup)
+                    .map(|()| "Прежнее значение восстановлено.".to_owned())
+                    .unwrap_or_else(|error| error);
+                Event::EditorBackups(editor::backups(), message)
+            },
+        );
+        window.set_cancelable(false);
+    });
+}
+
+#[cfg(windows)]
+fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_start(move |folder, branch, dedicated| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some()
+            || controller.install_watch.is_some()
+            || window.get_section() != 14
+            || !window.get_native_windows()
+        {
+            return;
+        }
+        window.set_install_selected(-1);
+        let folder = folder.to_string();
+        let branch = branch.to_string();
+        controller.launch(
+            &window,
+            "Создаём исходный снимок установки…",
+            move |stop, _| Event::InstallStarted(install::start(&folder, &branch, dedicated, stop)),
+        );
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_finish(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 14 {
+            return;
+        }
+        let Some(watch) = controller.install_watch.clone() else {
+            return;
+        };
+        controller.launch(
+            &window,
+            "Сравниваем файлы и параметры…",
+            move |stop, _| Event::InstallFinished(install::finish(&watch, stop)),
+        );
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_discard(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_none() && window.get_section() == 14 {
+            controller.install_watch = None;
+            window.set_install_watching(false);
+            window.set_install_status("Наблюдение отменено.".into());
+            controller.render_install(&window);
+        }
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_clean(move |id| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some()
+            || controller.install_watch.is_some()
+            || window.get_section() != 14
+        {
+            return;
+        }
+        let index = id as usize;
+        if controller.install_cleaned.contains(&index) {
+            return;
+        }
+        let Some(review) = controller
+            .install_report
+            .as_ref()
+            .and_then(|report| install::prepare(report, index))
+        else {
+            return;
+        };
+        controller.launch(
+            &window,
+            "Повторно проверяем выбранный объект…",
+            move |stop, _| {
+                Event::InstallApplied(
+                    install::clean(review, stop),
+                    install::backups(),
+                    Some(index),
+                )
+            },
+        );
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_restore(move |id| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some()
+            || controller.install_watch.is_some()
+            || window.get_section() != 14
+        {
+            return;
+        }
+        let Some(backup) = controller.install_backups.get(id as usize).cloned() else {
+            return;
+        };
+        controller.launch(
+            &window,
+            "Восстанавливаем параметр реестра…",
+            move |_, _| Event::InstallApplied(install::restore(&backup), install::backups(), None),
+        );
+        window.set_cancelable(false);
+    });
+}
+
+fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_scan(move |path| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) {
+            return;
+        }
+        let path = PathBuf::from(path.trim());
+        controller.launch(
+            &window,
+            "Измеряем размеры папок…",
+            move |stop, send| {
+                Event::MapScanned(space::read(&path, stop, |count| {
+                    let _ = send.try_send(Event::Progress(format!("Проверено записей: {count}.")));
+                }))
+            },
+        );
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_pick(move |id| {
+        let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) else {
+            return;
+        };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) {
+            return;
+        }
+        let valid = match &controller.map_review {
+            Some(review) => id < review.files.len(),
+            None => controller
+                .map_tree
+                .as_ref()
+                .and_then(|tree| tree.node(id))
+                .is_some_and(|entry| entry.parent == Some(controller.map_folder)),
+        };
+        if valid {
+            controller.map_selected = Some(id);
+            controller.render_map(&window);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_navigate(move |action| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) || controller.map_review.is_some() {
+            return;
+        }
+        let Some(tree) = controller.map_tree.as_ref() else {
+            return;
+        };
+        let Some(folder) = tree.node(controller.map_folder) else {
+            return;
+        };
+        match action {
+            0 => {
+                let Some(parent) = folder.parent else { return };
+                controller.map_folder = parent;
+            }
+            1 => {
+                let Some(id) = controller
+                    .map_selected
+                    .filter(|&id| tree.node(id).is_some_and(|node| node.is_dir))
+                else {
+                    return;
+                };
+                controller.map_folder = id;
+            }
+            2 => controller.map_page = controller.map_page.saturating_sub(1),
+            3 if (controller.map_page + 1) * PAGE < folder.children.len() => {
+                controller.map_page += 1
+            }
+            _ => return,
+        }
+        controller.map_selected = None;
+        if action <= 1 {
+            controller.map_page = 0;
+        }
+        controller.render_map(&window);
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_open(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let controller = app.borrow();
+        if !controller.map_available(&window) || controller.map_review.is_some() {
+            return;
+        }
+        if let Some(tree) = &controller.map_tree
+            && let Some(node) = tree.node(controller.map_selected.unwrap_or(controller.map_folder))
+            && let Err(error) = inventory::open_location(&node.path)
+        {
+            window.set_map_note(format!("Расположение недоступно. {error}").into());
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_prepare_review(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) || controller.map_review.is_some() {
+            return;
+        }
+        let Some(tree) = controller.map_tree.clone() else {
+            return;
+        };
+        let id = controller.map_selected.unwrap_or(controller.map_folder);
+        controller.launch(
+            &window,
+            "Подготавливаем выбранные файлы к проверке…",
+            move |stop, _| Event::MapReviewed(space::review(&tree, id, stop)),
+        );
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_back(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) {
+            return;
+        }
+        controller.map_review = None;
+        controller.map_selected = None;
+        window.set_map_note("Размеры на карте соответствуют последнему сканированию.".into());
+        controller.render_map(&window);
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_map_clean(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if !controller.map_available(&window) || controller.state.is_none() {
+            return;
+        }
+        let Some(id) = controller.map_selected else {
+            return;
+        };
+        let Some(review) = controller.map_review.as_mut() else {
+            return;
+        };
+        if id >= review.files.len() {
+            return;
+        }
+        let file = review.files.remove(id);
+        controller.map_selected = None;
+        controller.render_map(&window);
+        controller.launch(
+            &window,
+            "Перепроверяем файл перед переносом…",
+            move |stop, _| Event::MapCleaned(file.clean(stop)),
+        );
     });
 }
 
@@ -1043,6 +1556,60 @@ impl Controller {
                 );
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn clear_snapshot_diff(&mut self, window: &AppWindow) {
+        self.snapshot_diff = None;
+        window.set_snapshot_lines(ModelRc::default());
+        window.set_snapshot_has_diff(false);
+    }
+
+    #[cfg(windows)]
+    fn clear_editor(&mut self, window: &AppWindow) {
+        self.editor_entries.clear();
+        window.set_editor_selected(-1);
+        window.set_editor_entries(ModelRc::default());
+    }
+
+    #[cfg(windows)]
+    fn render_install(&self, window: &AppWindow) {
+        window.set_install_selected(-1);
+        let rows = self
+            .install_report
+            .as_ref()
+            .into_iter()
+            .flat_map(|report| &report.changes)
+            .enumerate()
+            .map(|(id, change)| InstallRow {
+                id: id as i32,
+                label: change.label().into(),
+                can_clean: change.can_clean() && !self.install_cleaned.contains(&id),
+            });
+        window.set_install_changes(model(rows));
+    }
+
+    #[cfg(windows)]
+    fn show_install_backups(
+        &mut self,
+        window: &AppWindow,
+        backups: Result<Vec<PathBuf>, String>,
+        status: &mut String,
+    ) {
+        self.install_backups = match backups {
+            Ok(backups) => backups,
+            Err(error) => {
+                status.push_str(&format!(" Не удалось загрузить копии. {error}"));
+                Vec::new()
+            }
+        };
+        window.set_install_backups(model(self.install_backups.iter().map(|path| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .as_ref()
+                .into()
+        })));
     }
 
     fn apply_registry(&mut self, window: &AppWindow, backup_index: i32) {
@@ -1473,6 +2040,263 @@ impl Controller {
                     self.maintenance_notes.push(status.clone());
                     self.refresh_journal(window);
                     window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::SnapshotsListed(result, message)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    self.clear_snapshot_diff(window);
+                    let status = match result {
+                        Ok(snapshots) => {
+                            self.snapshots = snapshots;
+                            window.set_snapshot_list(model(
+                                self.snapshots
+                                    .iter()
+                                    .map(|saved| saved.label.as_str().into()),
+                            ));
+                            message.unwrap_or_else(|| format!("Снимков: {}.", self.snapshots.len()))
+                        }
+                        Err(error) => format!("Не удалось прочитать список снимков. {error}"),
+                    };
+                    window.set_snapshot_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::SnapshotsCompared(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(diff) => {
+                            let lines = diff.lines();
+                            window.set_snapshot_lines(model(
+                                lines.iter().map(|line| line.as_str().into()),
+                            ));
+                            window.set_snapshot_has_diff(true);
+                            let status = if lines.is_empty() {
+                                "Изменений нет.".into()
+                            } else {
+                                format!("Строк в сравнении: {}.", lines.len())
+                            };
+                            self.snapshot_diff = Some(Arc::new(diff));
+                            status
+                        }
+                        Err(error) => error,
+                    };
+                    window.set_snapshot_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::SnapshotExported(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = result
+                        .map(|()| "Файл сохранён.".to_owned())
+                        .unwrap_or_else(|error| error);
+                    window.set_snapshot_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::EditorSearched(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(result) => {
+                            self.editor_entries = result.entries;
+                            window.set_editor_entries(model(
+                                self.editor_entries.iter().enumerate().map(|(id, entry)| {
+                                    let data = entry.editable_text();
+                                    EditorRow {
+                                        id: id as i32,
+                                        label: entry.label().into(),
+                                        details: entry.details().into(),
+                                        editable: data.is_some(),
+                                        data: data.unwrap_or_default().into(),
+                                    }
+                                }),
+                            ));
+                            let limit = if result.limited {
+                                " Показаны первые результаты. Уточните запрос."
+                            } else {
+                                ""
+                            };
+                            format!("Результатов: {}.{limit}", self.editor_entries.len())
+                        }
+                        Err(error) => error,
+                    };
+                    window.set_editor_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::EditorBackups(result, mut status)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    self.editor_backups = match result {
+                        Ok(backups) => backups,
+                        Err(error) => {
+                            status.push_str(&format!(" Список копий недоступен. {error}"));
+                            Vec::new()
+                        }
+                    };
+                    window.set_editor_backups(model(
+                        self.editor_backups
+                            .iter()
+                            .map(|backup| backup.label.as_str().into()),
+                    ));
+                    window.set_editor_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::InstallStarted(result)) => {
+                    let cancelled = job.stop.load(Ordering::Relaxed);
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(watch) if !cancelled => {
+                            self.install_watch = Some(Arc::new(watch));
+                            window.set_install_watching(true);
+                            "Исходный снимок готов. Запустите установщик. По завершении нажмите «Завершить и сравнить».".to_owned()
+                        }
+                        Ok(_) => "Исходная проверка остановлена.".into(),
+                        Err(error) => error,
+                    };
+                    window.set_install_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::InstallFinished(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(report) => {
+                            self.install_watch = None;
+                            window.set_install_watching(false);
+                            let status = report.status();
+                            self.install_report = Some(report);
+                            self.install_cleaned.clear();
+                            self.render_install(window);
+                            status
+                        }
+                        Err(error) => error,
+                    };
+                    window.set_install_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::InstallLoaded(result, backups)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let mut status = match result {
+                        Ok(report) => {
+                            let status = report.as_ref().map_or_else(
+                                || "Сохранённых отчётов пока нет.".into(),
+                                install::Report::status,
+                            );
+                            self.install_report = report;
+                            self.render_install(window);
+                            status
+                        }
+                        Err(error) => error,
+                    };
+                    self.show_install_backups(window, backups, &mut status);
+                    window.set_install_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::InstallApplied(result, backups, index)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    if result.is_ok()
+                        && let Some(index) = index
+                    {
+                        self.install_cleaned.insert(index);
+                    }
+                    let mut status = result.unwrap_or_else(|error| error);
+                    self.show_install_backups(window, backups, &mut status);
+                    self.render_install(window);
+                    self.refresh_journal(window);
+                    window.set_install_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                Ok(Event::MapScanned(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(tree) => {
+                            let result = if tree.stopped {
+                                "Сканирование остановлено, показана часть данных."
+                            } else if tree.limited {
+                                "Достигнут предел сканирования, показана часть данных."
+                            } else {
+                                "Сканирование завершено."
+                            };
+                            let status = format!(
+                                "{result} Записей: {}. Пропущено: {}.",
+                                tree.entries, tree.skipped
+                            );
+                            self.map_tree = Some(Arc::new(tree));
+                            self.map_folder = 0;
+                            self.map_page = 0;
+                            self.map_selected = None;
+                            self.map_review = None;
+                            self.render_map(window);
+                            status
+                        }
+                        Err(error) => format!("Не удалось открыть папку. {error}"),
+                    };
+                    window.set_map_note(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                Ok(Event::MapReviewed(review)) => {
+                    let stopped = job.stop.load(Ordering::Relaxed);
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = if stopped {
+                        "Подготовка к проверке остановлена.".into()
+                    } else {
+                        let limited = if review.limited {
+                            " Показаны первые 500 файлов."
+                        } else {
+                            ""
+                        };
+                        let status = format!(
+                            "Файлов для проверки: {}. Пропущено: {}.{limited}",
+                            review.files.len(),
+                            review.skipped
+                        );
+                        self.map_selected = None;
+                        self.map_review = Some(review);
+                        self.render_map(window);
+                        status
+                    };
+                    window.set_map_note(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                Ok(Event::MapCleaned(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(batch) => batch
+                            .items
+                            .first()
+                            .map(|item| item.message.clone())
+                            .unwrap_or_else(|| "Перенос остановлен.".into()),
+                        Err(error) => error,
+                    };
+                    window.set_map_note(status.as_str().into());
+                    window.set_status(status.into());
+                    self.refresh_journal(window);
                     return;
                 }
                 Ok(Event::RegistryScanned(result)) => {
@@ -2021,7 +2845,7 @@ impl Controller {
             return;
         }
         if window.get_section() == 8 {
-            self.refresh_chart(window);
+            self.render_map(window);
         }
         if window.get_section() == 1 {
             self.refresh_cleanup_categories(window);
@@ -2123,37 +2947,81 @@ impl Controller {
         )));
     }
 
-    fn refresh_chart(&mut self, window: &AppWindow) {
-        let mut totals = BTreeMap::<FileGroup, (u64, usize, usize)>::new();
-        if let Some(report) = &self.report {
-            for (id, row) in report
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, row)| row.status != Status::Moved)
-            {
-                let (bytes, count, eligible) = totals.entry(file_group(row)).or_default();
-                *bytes = bytes.saturating_add(row.size);
-                *count += 1;
-                *eligible += usize::from(self.candidate(id).is_some());
-            }
+    fn map_available(&self, window: &AppWindow) -> bool {
+        self.job.is_none() && window.get_section() == 8 && window.get_native_profile()
+    }
+
+    fn render_map(&self, window: &AppWindow) {
+        window.set_map_review(self.map_review.is_some());
+        window.set_map_selected(self.map_selected.map_or(-1, |id| id as i32));
+        if let Some(review) = &self.map_review {
+            let selected = self.map_selected.and_then(|id| review.files.get(id));
+            window.set_map_selection(path_text(selected.map(|file| file.path.as_path())));
+            window.set_map_personal(selected.is_some_and(|file| file.is_personal()));
+            window.set_map_rows(model(review.files.iter().enumerate().map(|(id, file)| {
+                MapRow {
+                    id: id as i32,
+                    title: file.path.display().to_string().into(),
+                    folder: false,
+                    amount: size_text(file.bytes()).into(),
+                }
+            })));
+            return;
         }
-        let mut groups: Vec<_> = totals.into_iter().collect();
-        groups.sort_by_key(|(key, (bytes, _, _))| (std::cmp::Reverse(*bytes), *key));
-        let largest = groups
-            .first()
-            .map_or(1, |(_, (bytes, _, _))| (*bytes).max(1));
-        self.chart_groups = groups.iter().map(|(key, _)| *key).collect();
-        window.set_chart(model(groups.into_iter().enumerate().map(
-            |(id, (key, (bytes, count, eligible)))| ChartRow {
-                id: id as i32,
-                name: group_name(key).into(),
-                amount: size_text(bytes).into(),
-                label: format!("Файлов: {count} · к переносу: {eligible}").into(),
-                ratio: bytes as f32 / largest as f32,
-                available: eligible > 0,
-            },
-        )));
+        let Some(tree) = &self.map_tree else { return };
+        let Some(folder) = tree.node(self.map_folder) else {
+            return;
+        };
+        let selected = self.map_selected.and_then(|id| tree.node(id));
+        if window.get_map_path().is_empty() {
+            window.set_map_path(path_text(Some(&folder.path)));
+        }
+        window.set_map_current(
+            format!("{} · {}", folder.path.display(), size_text(folder.bytes)).into(),
+        );
+        window.set_map_selection(path_text(selected.map(|node| node.path.as_path())));
+        window.set_map_up(folder.parent.is_some());
+        window.set_map_drill(selected.is_some_and(|node| node.is_dir));
+        let pages = folder.children.len().div_ceil(PAGE).max(1);
+        window.set_map_prev(self.map_page > 0);
+        window.set_map_next(self.map_page + 1 < pages);
+        window.set_map_page(if pages > 1 {
+            format!("{} / {pages}", self.map_page + 1).into()
+        } else {
+            "".into()
+        });
+        window.set_map_rows(model(
+            folder
+                .children
+                .iter()
+                .skip(self.map_page * PAGE)
+                .take(PAGE)
+                .filter_map(|&id| {
+                    let node = tree.node(id)?;
+                    Some(MapRow {
+                        id: id as i32,
+                        title: node.name().to_string_lossy().as_ref().into(),
+                        folder: node.is_dir,
+                        amount: size_text(node.bytes).into(),
+                    })
+                }),
+        ));
+        window.set_map_tiles(model(tree.tiles(self.map_folder).into_iter().map(|tile| {
+            let node = tile.id.and_then(|id| tree.node(id));
+            let name = node.map_or_else(
+                || "Остальные файлы".into(),
+                |node| node.name().to_string_lossy(),
+            );
+            MapTile {
+                id: tile.id.map_or(-1, |id| id as i32),
+                title: format!("{name} · {}", size_text(tile.bytes)).into(),
+                left: tile.rect.x as f32,
+                top: tile.rect.y as f32,
+                w: tile.rect.w as f32,
+                h: tile.rect.h as f32,
+                folder: node.is_some_and(|node| node.is_dir),
+            }
+        })));
     }
 
     fn selected_row(&self) -> Option<&Row> {
