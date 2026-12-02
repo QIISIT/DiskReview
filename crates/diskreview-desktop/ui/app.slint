@@ -17,8 +17,10 @@ import { PrivacyView } from "privacy.slint";
 import { ScanSchedule } from "schedule.slint";
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
-import { ChartRow, ConfirmAction, InventoryView, ServiceRow, ServicesView, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
-export { ChartRow, ServiceRow, SystemRow }
+import { FolderMap, MapRow, MapTile } from "space-map.slint";
+export { MapRow, MapTile }
+import { ConfirmAction, InventoryView, ServiceRow, ServicesView, SystemRow, WindowsSettings } from "system-views.slint";
+export { ServiceRow, SystemRow }
 
 export struct DisplayRow {
     id: int,
@@ -262,7 +264,20 @@ export component AppWindow inherits Window {
     in property <bool> inventory-scanned;
     in-out property <string> inventory-query;
     in-out property <bool> rare-apps: true;
-    in property <[ChartRow]> chart;
+    in property <[MapTile]> map-tiles;
+    in property <[MapRow]> map-rows;
+    in-out property <string> map-path;
+    in property <string> map-current;
+    in property <string> map-selection;
+    in property <string> map-note: "Выберите папку или диск. Размеры рассчитываются по обычным файлам.";
+    in property <int> map-selected: -1;
+    in property <string> map-page;
+    in property <bool> map-prev;
+    in property <bool> map-next;
+    in property <bool> map-up;
+    in property <bool> map-drill;
+    in property <bool> map-review;
+    in property <bool> map-personal;
     in property <[ServiceRow]> services;
     in-out property <string> service-query;
     in property <string> service-message;
@@ -321,7 +336,13 @@ export component AppWindow inherits Window {
     callback settings_requested(int);
     callback services_requested();
     callback services_filtered();
-    callback map_group_requested(int);
+    callback map_scan(string);
+    callback map_pick(int);
+    callback map_navigate(int);
+    callback map_open();
+    callback map_prepare_review();
+    callback map_back();
+    callback map_clean();
     callback clear_map_group();
     callback service_requested(int, bool);
     callback component_requested(int);
@@ -972,10 +993,21 @@ export component AppWindow inherits Window {
                     apply(index) => { root.registry_apply(index); }
                 }
 
-                if root.section == 8 : SpaceMap {
+                if root.section == 8 : FolderMap {
                     vertical-stretch: 1;
-                    rows: root.chart;
-                    picked(id) => { root.map_group_requested(id); }
+                    current: root.map-current; status: root.map-note; selected-path: root.map-selection;
+                    page: root.map-page; can-prev: root.map-prev; can-next: root.map-next;
+                    can-up: root.map-up; can-drill: root.map-drill; busy: root.busy;
+                    reviewing: root.map-review; personal: root.map-personal;
+                    selected: root.map-selected; rows: root.map-rows; tiles: root.map-tiles;
+                    path <=> root.map-path;
+                    scan(path) => { root.map_scan(path); }
+                    pick(id) => { root.map_pick(id); }
+                    navigate(action) => { root.map_navigate(action); }
+                    open => { root.map_open(); }
+                    review => { root.map_prepare_review(); }
+                    back => { root.map_back(); }
+                    clean => { root.map_clean(); }
                 }
 
                 if root.section == 4 : VerticalLayout {

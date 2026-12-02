@@ -21,15 +21,6 @@ export struct ServiceRow {
     can-restore: bool,
 }
 
-export struct ChartRow {
-    id: int,
-    name: string,
-    amount: string,
-    label: string,
-    ratio: float,
-    available: bool,
-}
-
 export component InventoryView inherits VerticalLayout {
     in property <[SystemRow]> rows;
     in property <SystemRow> selected;
@@ -294,42 +285,6 @@ export component ServicesView inherits VerticalLayout {
             heading: root.confirm-title; detail: root.confirm-detail; confirm-label: root.confirm-label;
             enabled: !root.busy;
             confirmed => { root.confirm(); } cancelled => { root.cancel(); }
-        }
-    }
-}
-
-export component SpaceMap inherits VerticalLayout {
-    in property <[ChartRow]> rows;
-    callback picked(int);
-    spacing: 10px;
-    Text {
-        text: root.rows.length > 0 ? "Объём найденных файлов по категориям. Выберите категорию, чтобы увидеть файлы." :
-            "В текущей проверке нет файлов для карты места.";
-        color: Colors.mute; wrap: word-wrap;
-    }
-    ListView {
-        vertical-stretch: 1;
-        for row in root.rows : Rectangle {
-            height: 82px;
-            VerticalLayout {
-                padding: 4px; padding-left: 8px; padding-right: 8px; spacing: 4px;
-                Action {
-                    label: row.name; start-aligned: true;
-                    clicked => { root.picked(row.id); }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text { text: row.label; color: Colors.mute; overflow: elide; horizontal-stretch: 1; }
-                    Text { text: row.amount; color: Colors.ink; }
-                }
-                Rectangle {
-                    height: 8px; background: Colors.line; border-radius: 3px;
-                    Rectangle {
-                        x: 0px; width: parent.width * row.ratio; height: parent.height; border-radius: 3px;
-                        background: row.available ? Colors.accent : Colors.mute;
-                    }
-                }
-            }
         }
     }
 }
