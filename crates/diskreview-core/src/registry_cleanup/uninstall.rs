@@ -70,6 +70,7 @@ pub(super) fn stale_entry(key: &RegKey, name: &str, roots: &[PathBuf]) -> Option
     Some(RegistryEntry {
         name: name.into(),
         path: exe,
+        reference: None,
         uninstall: Some(UninstallRegistration { title, values }),
     })
 }
@@ -159,7 +160,7 @@ fn executable(command: &str) -> Option<PathBuf> {
     }
 }
 
-fn utf16_text(bytes: &[u8]) -> Option<String> {
+pub(super) fn utf16_text(bytes: &[u8]) -> Option<String> {
     if !bytes.len().is_multiple_of(2) {
         return None;
     }

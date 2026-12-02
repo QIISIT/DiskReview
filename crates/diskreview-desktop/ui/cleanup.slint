@@ -45,6 +45,8 @@ export component CleanupCategories inherits ListView {
 }
 
 export component RegistryCleanup inherits VerticalLayout {
+    in property <[CleanupCategoryRow]> categories;
+    callback filter(int, bool);
     in property <[RegistryRow]> rows;
     in property <bool> busy;
     in property <int> chosen;
@@ -65,8 +67,15 @@ export component RegistryCleanup inherits VerticalLayout {
         Rectangle { horizontal-stretch: 1; }
     }
     Text {
-        text: "DiskReview проверяет устаревшие пути запуска и записи удаления в реестре текущего пользователя. Перед очисткой он сохраняет копию значений.";
+        text: "Выберите категории, затем отметьте отдельные записи. Общие DLL компьютера (HKLM) требуют отдельного подтверждения UAC.";
         color: Colors.mute; wrap: word-wrap;
+    }
+    ListView {
+        height: 86px;
+        for item in root.categories : CheckBox {
+            text: item.name; checked: item.chosen; enabled: !root.busy && root.confirmation == 0;
+            toggled => { root.filter(item.id, self.checked); }
+        }
     }
     if root.message != "" : Text { text: root.message; color: Colors.ink; wrap: word-wrap; }
     if root.backups.length > 0 : HorizontalLayout {
@@ -80,7 +89,7 @@ export component RegistryCleanup inherits VerticalLayout {
     ListView {
         vertical-stretch: 1;
         for item in root.rows : Rectangle {
-            height: 56px; background: Colors.panel;
+            min-height: 66px; background: Colors.panel;
             HorizontalLayout {
                 padding-left: 10px; padding-right: 10px; spacing: 9px;
                 CheckBox {
@@ -90,8 +99,8 @@ export component RegistryCleanup inherits VerticalLayout {
                 }
                 VerticalLayout {
                     alignment: center; spacing: 4px;
-                    Text { text: item.name; color: Colors.ink; font-weight: 650; overflow: elide; }
-                    Text { text: item.path; color: Colors.mute; font-size: 12px; overflow: elide; }
+                    Text { text: item.name; color: Colors.ink; font-weight: 650; wrap: word-wrap; }
+                    Text { text: item.path; color: Colors.mute; font-size: 12px; wrap: word-wrap; }
                 }
             }
         }
