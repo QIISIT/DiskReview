@@ -44,10 +44,45 @@ pub struct Batch {
 pub fn clean(
     items: &[Candidate],
     stop: &AtomicBool,
+    progress: impl FnMut(usize, usize),
+) -> Result<Batch, String> {
+    clean_items(items, stop, progress, false)
+}
+
+pub fn clean_scheduled(report: &scan::Report) -> Result<Batch, String> {
+    let items: Vec<_> = report
+        .rows
+        .iter()
+        .filter(|r| {
+            !r.manual
+                && matches!(
+                    r.category,
+                    scan::Category::Temporary
+                        | scan::Category::WebCache
+                        | scan::Category::CodeCache
+                        | scan::Category::ApplicationCache
+                )
+        })
+        .filter_map(scan::Row::candidate)
+        .cloned()
+        .collect();
+    clean_items(&items, &AtomicBool::new(false), |_, _| {}, true)
+}
+fn clean_items(
+    items: &[Candidate],
+    stop: &AtomicBool,
     mut progress: impl FnMut(usize, usize),
+    scheduled: bool,
 ) -> Result<Batch, String> {
     let mut state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
+    if scheduled
+        && !(state.read_schedule().map_err(|e| e.to_string())?.enabled
+            && state.auto_safe().map_err(|e| e.to_string())?)
+    {
+        return Ok(Batch::default());
+    }
+    state.scheduled_operation = scheduled;
     let apps: BTreeSet<_> = items.iter().filter_map(|item| item.browser).collect();
     let interval = Duration::from_secs(1);
     let mut last_probe = None;

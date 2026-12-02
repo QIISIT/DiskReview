@@ -302,6 +302,8 @@ export component AppWindow inherits Window {
     in-out property <int> schedule-frequency;
     in-out property <string> schedule-time;
     in property <bool> schedule-saving;
+    in property <bool> schedule-auto-safe;
+    callback schedule_auto_change(bool);
     in property <bool> schedule-available;
     in property <string> schedule-status;
     callback schedule_apply(bool, int, string);
@@ -809,6 +811,8 @@ export component AppWindow inherits Window {
                     frequency <=> root.schedule-frequency;
                     time <=> root.schedule-time;
                     saving: root.schedule-saving;
+                    auto-safe: root.schedule-auto-safe;
+                    change-auto(on) => {root.schedule_auto_change(on);}
                     available: root.schedule-available;
                     status: root.schedule-status;
                     apply(active, frequency, time) => { root.schedule_apply(active, frequency, time); }

@@ -122,7 +122,7 @@ impl TrayItem {
     }
 }
 
-pub(super) fn notify(exe: &Path, message: &str) -> io::Result<()> {
+pub(super) fn notify(exe: &Path, message: &str, plan: i64) -> io::Result<()> {
     let connection = Builder::session()
         .and_then(|builder| builder.method_timeout(Duration::from_secs(5)).build())
         .map_err(io::Error::other)?;
@@ -183,13 +183,13 @@ pub(super) fn notify(exe: &Path, message: &str) -> io::Result<()> {
             let _ = connection.clone().close();
             let _ = signal_reader.join();
             if clicked {
-                super::review(exe)?;
+                super::review(exe, plan)?;
             }
             Ok(())
         })
     } else if tray.is_ok() {
         if click.recv_timeout(Duration::from_secs(120)).is_ok() {
-            super::review(exe)?;
+            super::review(exe, plan)?;
         }
         Ok(())
     } else {

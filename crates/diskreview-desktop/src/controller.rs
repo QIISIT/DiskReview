@@ -32,6 +32,7 @@ const PAGE: usize = 80;
 type RegistryScan = Result<Vec<RegistryEntry>, String>;
 
 enum Event {
+    PlanExpired,
     Progress(String),
     Scanned(Report, Depth, Option<RegistryScan>),
     RegistryScanned(RegistryScan),
@@ -1927,6 +1928,35 @@ impl Controller {
                 .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
         {
             self.last_schedule_poll = Some(Instant::now());
+            let request = self
+                .state
+                .as_ref()
+                .and_then(|s| s.take_plan_request().ok().flatten());
+            if let Some(id) = request {
+                raise_window(window);
+                self.launch(
+                    window,
+                    "Открываем сохранённый план…",
+                    move |stop, _| {
+                        let saved =
+                            State::open().and_then(|s| Ok((s.ready_plan(id)?, s.exclusions()?)));
+                        match saved {
+                            Ok((plan, exclusions)) => Event::Scanned(
+                                plan.review(scan::cleanup_scan(
+                                    Depth::Quick,
+                                    &exclusions,
+                                    stop,
+                                    |_, _| {},
+                                )),
+                                Depth::Quick,
+                                None,
+                            ),
+                            Err(_) => Event::PlanExpired,
+                        }
+                    },
+                );
+                return;
+            }
             if self
                 .state
                 .as_ref()
@@ -1953,6 +1983,14 @@ impl Controller {
                     if !job.stop.load(Ordering::Relaxed) {
                         window.set_status(message.into());
                     }
+                }
+                Ok(Event::PlanExpired) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    window.set_status(
+                        "Сохранённый план больше недоступен. Запустите проверку повторно.".into(),
+                    );
+                    return;
                 }
                 Ok(Event::Scanned(mut report, depth, registry)) => {
                     report

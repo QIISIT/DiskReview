@@ -110,6 +110,7 @@ const DATABASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 pub struct State {
     db: Connection,
+    pub(crate) scheduled_operation: bool,
     lock_path: PathBuf,
 }
 
@@ -143,6 +144,7 @@ impl State {
         db.busy_timeout(DATABASE_TIMEOUT)?;
         Ok(Some(Self {
             db,
+            scheduled_operation: false,
             lock_path: path.with_file_name("cleanup-lock.sqlite3"),
         }))
     }
@@ -171,6 +173,7 @@ impl State {
                 key TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS ready_plans(id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS exclusions (path TEXT PRIMARY KEY NOT NULL);
              CREATE TABLE IF NOT EXISTS cleanup_log (
                id INTEGER PRIMARY KEY, path TEXT NOT NULL, rule TEXT NOT NULL,
@@ -182,6 +185,7 @@ impl State {
         )?;
         Ok(Self {
             db,
+            scheduled_operation: false,
             lock_path: path.with_file_name("cleanup-lock.sqlite3"),
         })
     }
@@ -210,9 +214,14 @@ impl State {
             let rows = stmt.query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
         };
+        let rule = if self.scheduled_operation {
+            format!("Расписание · {}", candidate.rule)
+        } else {
+            candidate.rule.clone()
+        };
         let changed = tx.execute(
             "INSERT OR IGNORE INTO cleanup_log(path, rule) VALUES (?1, ?2)",
-            [path, &candidate.rule],
+            [path, &rule],
         )?;
         if changed != 1 {
             return Err("Для этого пути есть операция, требующая проверки в журнале.".into());
@@ -418,7 +427,7 @@ impl State {
         self.read_schedule()
     }
 
-    fn read_schedule(&self) -> Result<Schedule> {
+    pub(crate) fn read_schedule(&self) -> Result<Schedule> {
         self.preference("schedule")?.map_or_else(
             || Ok(Schedule::default()),
             |value| {
@@ -459,6 +468,51 @@ impl State {
         Ok(())
     }
 
+    pub fn save_ready_plan(&mut self, plan: &crate::scan::ReadyPlan) -> Result<i64> {
+        let data = serde_json::to_string(plan)?;
+        let tx = self.db.transaction()?;
+        tx.execute("INSERT INTO ready_plans(data) VALUES(?1)", [data])?;
+        let id = tx.last_insert_rowid();
+        tx.execute("DELETE FROM ready_plans WHERE id <= ?1", [id - 8])?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn ready_plan(&self, id: i64) -> Result<crate::scan::ReadyPlan> {
+        let data: String =
+            self.db
+                .query_row("SELECT data FROM ready_plans WHERE id = ?1", [id], |r| {
+                    r.get(0)
+                })?;
+        Ok(serde_json::from_str(&data)?)
+    }
+    pub fn latest_plan_id(&self) -> Result<Option<i64>> {
+        Ok(self
+            .db
+            .query_row("SELECT MAX(id) FROM ready_plans", [], |r| r.get(0))?)
+    }
+    pub fn request_plan(&self, id: i64) -> Result<()> {
+        self.set_preference("ready_plan_request", Some(&id.to_string()))
+    }
+    pub fn take_plan_request(&self) -> Result<Option<i64>> {
+        use rusqlite::OptionalExtension;
+        let id: Option<String> = self
+            .db
+            .query_row(
+                "DELETE FROM preferences WHERE key='ready_plan_request' RETURNING value",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(id.and_then(|s| s.parse().ok()))
+    }
+    pub fn auto_safe(&self) -> Result<bool> {
+        Ok(self.preference("schedule.auto_safe")?.as_deref() == Some("yes"))
+    }
+    pub fn set_auto_safe(&self, enable: bool) -> Result<()> {
+        let _lock = self.cleanup_lock()?;
+        self.set_preference("schedule.auto_safe", enable.then_some("yes"))
+    }
     pub fn request_scheduled_review(&self) -> Result<()> {
         self.set_preference("scheduled_review", Some("1"))
     }
@@ -579,6 +633,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn retains_exact_notification_plans_and_defaults_to_review_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::open_at(&dir.path().join("state.sqlite3")).unwrap();
+        assert!(!state.auto_safe().unwrap());
+        let plan = crate::scan::ReadyPlan::from_report(&crate::scan::Report::default());
+        let old = state.save_ready_plan(&plan).unwrap();
+        let new = state.save_ready_plan(&plan).unwrap();
+        state.request_plan(old).unwrap();
+        assert_eq!(state.take_plan_request().unwrap(), Some(old));
+        assert_eq!(state.take_plan_request().unwrap(), None);
+        assert_eq!(state.latest_plan_id().unwrap(), Some(new));
+        for _ in 0..7 {
+            state.save_ready_plan(&plan).unwrap();
+        }
+        assert!(state.ready_plan(old).is_err());
+        assert_eq!(state.ready_plan(new).unwrap().summary(), (0, 0, false));
     }
 
     #[test]
