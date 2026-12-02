@@ -352,6 +352,12 @@ export component AppWindow inherits Window {
     in property <string> leftover-notes;
     callback leftover_location(int);
     callback operation_retry();
+    in property <bool> permanent-deletion;
+    in property <string> disposition-totals;
+    callback set_removal_mode(bool);
+    callback confirm_disposition(bool);
+    callback show_disposition();
+    show_disposition => { disposition_popup.show(); }
     callback show_operation_result();
     show_operation_result => { operation_popup.show(); }
     callback inventory-filtered();
@@ -615,7 +621,7 @@ export component AppWindow inherits Window {
                             edited => { root.filters_changed(); }
                         }
                         if root.section == 1 : ComboBox {
-                            model: [Locale.text("Все файлы"), Locale.text("Подходит для очистки"), Locale.text("Защищённые"), Locale.text("Пропущенные"), Locale.text("В корзине"), Locale.text("Проверить")];
+                            model: [Locale.text("Все файлы"), Locale.text("Подходит для очистки"), Locale.text("Защищённые"), Locale.text("Пропущенные"), Locale.text("В корзине"), Locale.text("Проверить"), Locale.text("Удалены безвозвратно")];
                             current-index <=> root.filter;
                             horizontal-stretch: 0;
                             selected => { root.filters_changed(); }
@@ -692,7 +698,7 @@ export component AppWindow inherits Window {
                                     clicked => { root.file_location_requested(); }
                                 }
                                 if root.can-trash-personal : Action {
-                                    label: Locale.text("В корзину…");
+                                    label: root.permanent-deletion ? Locale.text("Удалить безвозвратно…") : Locale.text("В корзину…");
                                     enabled: !root.busy;
                                     clicked => { if root.prepare_personal_deletion() { personal_popup.show(); } }
                                 }
@@ -743,7 +749,7 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Text { text: root.plan-size; color: Colors.accent-ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
                     Text {
-                        text: Locale.text("Если в плане есть кэш работающего приложения, закройте это приложение. Место освободится после очистки корзины.");
+                        text: root.permanent-deletion ? Locale.text("После подтверждения файлы будут удалены безвозвратно.") : Locale.text("Если в плане есть кэш работающего приложения, закройте это приложение. Место освободится после очистки корзины.");
                         color: Colors.mute; wrap: word-wrap;
                     }
                     if root.cleanup-message != "" : Text {
@@ -787,7 +793,7 @@ export component AppWindow inherits Window {
                         Action { label: Locale.text("Вернуться к выбору"); enabled: !root.busy; clicked => { root.section_requested(1); } }
                         Rectangle { horizontal-stretch: 1; }
                         Action {
-                            label: Locale.text("Переместить в корзину");
+                            label: root.permanent-deletion ? Locale.text("Удалить безвозвратно") : Locale.text("Переместить в корзину");
                             primary: true;
                             enabled: !root.busy && root.marked-count > 0;
                             clicked => { root.cleanup_requested(); }
@@ -907,6 +913,10 @@ export component AppWindow inherits Window {
                         }
                         Rectangle { horizontal-stretch: 1; }
                     }
+                    CheckBox { text: Locale.text("Удалять найденные файлы безвозвратно (минуя корзину)");
+                        checked: root.permanent-deletion; enabled: !root.busy;
+                        toggled => { root.set_removal_mode(self.checked); }
+                    }
                     Text { text: Locale.text("Защита файлов"); font-size: 17px; font-weight: 650; color: Colors.ink; }
                     Text {
                         text: Locale.text("Исключённые файлы и папки защищены при следующей проверке.");
@@ -995,6 +1005,7 @@ export component AppWindow inherits Window {
                 }
 
                 if root.section == 11 && root.native-windows : PrivacyView {
+                    permanent-deletion: root.permanent-deletion;
                     vertical-stretch: 1;
                     rows: root.privacy-rows; notes: root.privacy-notes; backups: root.privacy-backups;
                     status: root.privacy-status; busy: root.busy;
@@ -1008,6 +1019,7 @@ export component AppWindow inherits Window {
                 }
 
                 if root.section == 14 && root.native-windows : InstallMonitor {
+                    permanent-deletion: root.permanent-deletion;
                     vertical-stretch: 1;
                     changes: root.install-changes; backups: root.install-backups;
                     status: root.install-status; watching: root.install-watching; busy: root.busy;
@@ -1057,6 +1069,7 @@ export component AppWindow inherits Window {
                     apply(id) => { root.servicing_apply(id); }
                 }
                 if root.section == 8 : FolderMap {
+                    permanent-deletion: root.permanent-deletion;
                     vertical-stretch: 1;
                     current: root.map-current; status: root.map-note; selected-path: root.map-selection;
                     page: root.map-page; can-prev: root.map-prev; can-next: root.map-next;
@@ -1139,7 +1152,7 @@ export component AppWindow inherits Window {
                 padding: 20px;
                 spacing: 14px;
                 Text {
-                    text: root.trash-warning ? Locale.text("Вы можете потерять свои личные данные. Вы уверены в этом?") :
+                    text: root.permanent-deletion ? Locale.text("Удалить выбранный файл безвозвратно?") : root.trash-warning ? Locale.text("Вы можете потерять свои личные данные. Вы уверены в этом?") :
                         Locale.text("Переместить выбранный файл в корзину?");
                     color: Colors.ink;
                     font-size: 16px;
@@ -1154,7 +1167,7 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Action {
-                        label: Locale.text("Переместить в корзину");
+                        label: root.permanent-deletion ? Locale.text("Удалить безвозвратно") : Locale.text("Переместить в корзину");
                         primary: true;
                         clicked => { personal_popup.close(); root.finish_personal_deletion(true); }
                     }
@@ -1163,6 +1176,22 @@ export component AppWindow inherits Window {
         }
     }
 
+    disposition_popup := PopupWindow {
+        width: 440px; height: 210px;
+        x: (root.width - self.width)/2; y: (root.height - self.height)/2;
+        close-policy: no-auto-close;
+        Rectangle { background: Colors.panel; border-width: 1px; border-color: Colors.line;
+            VerticalLayout { padding: 18px; spacing: 10px;
+                Text { text: Locale.text("Удалить файлы безвозвратно?"); color: Colors.ink; font-weight: 700; }
+                Text { text: root.disposition-totals; color: Colors.ink; }
+                Text { text: Locale.text("Восстановить эти файлы из корзины будет невозможно."); color: Colors.mute; wrap: word-wrap; }
+                HorizontalLayout { spacing: 8px;
+                    Action { label: Locale.text("Отмена"); clicked => { disposition_popup.close(); root.confirm_disposition(false); } }
+                    Action { label: Locale.text("Удалить безвозвратно"); clicked => { disposition_popup.close(); root.confirm_disposition(true); } }
+                }
+            }
+        }
+    }
     operation_popup := PopupWindow {
         width: 440px;
         height: 232px;

@@ -45,6 +45,14 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn file_totals(&self) -> (usize, u64) {
+        (
+            self.files.len(),
+            self.files
+                .iter()
+                .fold(0u64, |sum, f| sum.saturating_add(f.candidate.size())),
+        )
+    }
     pub fn rows(&self) -> impl Iterator<Item = (Category, String)> + '_ {
         self.files
             .iter()
@@ -298,7 +306,11 @@ pub struct Cleanup {
     pub notes: Vec<String>,
 }
 
-pub fn clean(plan: Plan, stop: &AtomicBool) -> Result<Cleanup, String> {
+pub fn clean(
+    plan: Plan,
+    stop: &AtomicBool,
+    mode: operations::RemovalMode,
+) -> Result<Cleanup, String> {
     let mut state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
     let mut result = Cleanup {
@@ -318,6 +330,7 @@ pub fn clean(plan: Plan, stop: &AtomicBool) -> Result<Cleanup, String> {
         let outcome = operations::process(
             &mut state,
             candidate,
+            mode,
             |mut exclusions| {
                 exclusions.extend(platform::personal_directories());
                 if scan::is_excluded(candidate.path(), &exclusions) {
@@ -336,9 +349,12 @@ pub fn clean(plan: Plan, stop: &AtomicBool) -> Result<Cleanup, String> {
                 }
                 Ok(())
             },
-            &mut crate::recycle::put,
+            &mut |file| mode.remove(file),
         );
-        if outcome.outcome == operations::Outcome::Moved {
+        if matches!(
+            outcome.outcome,
+            operations::Outcome::Moved | operations::Outcome::Deleted
+        ) {
             result.moved += 1;
         } else {
             result.skipped += 1;

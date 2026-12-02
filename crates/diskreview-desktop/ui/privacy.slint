@@ -4,6 +4,7 @@ import { Action, Colors } from "shell.slint";
 import { ConfirmAction } from "system-views.slint";
 
 export component PrivacyView inherits VerticalLayout {
+    in property <bool> permanent-deletion;
     in property <[string]> rows;
     in property <[string]> backups;
     in property <string> status;
@@ -86,7 +87,7 @@ export component PrivacyView inherits VerticalLayout {
     if root.confirmation >= 0 : ConfirmAction {
         heading: root.confirmation == 0 ? Locale.text("Очистить выбранные следы?") : Locale.text("Восстановить историю в реестре?");
         detail: root.confirmation == 0 ?
-            Locale.text("Проверенные файлы будут перенесены в корзину. Параметры реестра будут скопированы перед очисткой.") :
+            root.permanent-deletion ? Locale.text("Файлы будут удалены безвозвратно. Для реестра будет создана копия.") : Locale.text("Проверенные файлы будут перенесены в корзину. Параметры реестра будут скопированы перед очисткой.") :
             Locale.text("Параметры будут восстановлены из выбранной копии, если Windows ещё не создала новую историю.");
         confirm-label: root.confirmation == 0 ? Locale.text("Подтвердить очистку") : Locale.text("Подтвердить восстановление");
         enabled: !root.busy;

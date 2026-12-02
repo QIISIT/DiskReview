@@ -10,6 +10,7 @@ export struct InstallRow {
 }
 
 export component InstallMonitor inherits VerticalLayout {
+    in property <bool> permanent-deletion;
     in property <[InstallRow]> changes;
     in property <[string]> backups;
     in property <bool> busy;
@@ -91,7 +92,7 @@ export component InstallMonitor inherits VerticalLayout {
     if root.confirmation >= 0 : ConfirmAction {
         heading: root.confirmation == 0 ? Locale.text("Очистить выбранный новый объект?") : Locale.text("Восстановить параметр из копии?");
         detail: root.confirmation == 0 ?
-            Locale.text("Файл пройдёт повторную проверку и будет отправлен в корзину. Параметр реестра будет скопирован перед очисткой.") :
+            root.permanent-deletion ? Locale.text("Файл будет удалён безвозвратно. Для реестра будет создана копия.") : Locale.text("Файл пройдёт повторную проверку и будет отправлен в корзину. Параметр реестра будет скопирован перед очисткой.") :
             Locale.text("DiskReview восстановит параметр, только если это имя всё ещё свободно.");
         confirm-label: Locale.text("Подтвердить");
         enabled: !root.busy;

@@ -21,6 +21,7 @@ export struct MapTile {
 }
 
 export component FolderMap inherits VerticalLayout {
+    in property <bool> permanent-deletion;
     in property <string> current;
     in property <string> status;
     in property <string> selected-path;
@@ -115,14 +116,14 @@ export component FolderMap inherits VerticalLayout {
         Action { label: Locale.text("Отправить на проверку"); enabled: !root.busy; clicked => { root.review(); } }
     }
     if root.reviewing && root.selected >= 0 && !root.confirm : Action {
-        label: Locale.text("Перенести в корзину…"); enabled: !root.busy;
+        label: root.permanent-deletion ? Locale.text("Удалить безвозвратно…") : Locale.text("Перенести в корзину…"); enabled: !root.busy;
         clicked => { root.confirm = true; }
     }
     if root.reviewing && root.confirm : ConfirmAction {
-        heading: Locale.text("Перенести выбранный файл в корзину?");
+        heading: root.permanent-deletion ? Locale.text("Удалить выбранный файл безвозвратно?") : Locale.text("Перенести выбранный файл в корзину?");
         detail: root.personal ? Locale.text("Это может быть личный файл. DiskReview сначала перепроверит файл и исключения.") :
             Locale.text("DiskReview сначала перепроверит файл и исключения.");
-        confirm-label: Locale.text("Подтвердить перенос");
+        confirm-label: root.permanent-deletion ? Locale.text("Удалить безвозвратно") : Locale.text("Подтвердить перенос");
         enabled: !root.busy;
         confirmed => { root.confirm = false; root.clean(); }
         cancelled => { root.confirm = false; }

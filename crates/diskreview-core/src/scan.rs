@@ -22,17 +22,19 @@ pub enum Status {
     Protected,
     Skipped,
     Moved,
+    Deleted,
     Verify,
 }
 
 impl Status {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Cache => crate::i18n::text("Кэш распознан"),
-            Self::Protected => crate::i18n::text("Защищён"),
-            Self::Skipped => crate::i18n::text("Пропущен"),
-            Self::Moved => crate::i18n::text("В корзине"),
-            Self::Verify => crate::i18n::text("Проверить"),
+            Self::Cache => "Кэш распознан",
+            Self::Protected => "Защищён",
+            Self::Skipped => "Пропущен",
+            Self::Moved => "В корзине",
+            Self::Deleted => crate::i18n::text("Удалён безвозвратно"),
+            Self::Verify => "Проверить",
         }
     }
 }
@@ -93,7 +95,7 @@ pub struct Candidate {
 pub(crate) struct FileStamp {
     identity: (u64, u64, u64),
     directories: Vec<(u64, u64)>,
-    size: u64,
+    pub(crate) size: u64,
     modified: SystemTime,
 }
 
@@ -117,6 +119,12 @@ impl Candidate {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+    #[cfg(target_os = "linux")]
+    pub(crate) fn matches_parent(&self, volume: u64, entry: u64) -> bool {
+        self.directories
+            .last()
+            .is_some_and(|id| id.volume == volume && id.entry == entry)
     }
     pub fn volume(&self) -> u64 {
         self.identity.volume
@@ -775,6 +783,11 @@ pub(crate) fn checked_for_recycle(candidate: &Candidate) -> io::Result<fs::File>
         )));
     }
     let file = platform::open_file(candidate.path())?;
+    validate_opened(candidate, &file)?;
+    Ok(file)
+}
+
+pub(crate) fn validate_opened(candidate: &Candidate, file: &fs::File) -> io::Result<()> {
     let opened = file.metadata()?;
     if !opened.is_file()
         || platform::special(&opened)
@@ -787,7 +800,7 @@ pub(crate) fn checked_for_recycle(candidate: &Candidate) -> io::Result<fs::File>
             "Файл изменился после проверки.",
         )));
     }
-    Ok(file)
+    Ok(())
 }
 
 pub(crate) fn same_parent(candidate: &Candidate) -> bool {

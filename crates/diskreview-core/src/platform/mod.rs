@@ -28,8 +28,9 @@ pub(crate) fn test_tempdir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 pub(crate) fn test_tempdir_in(path: &Path) -> tempfile::TempDir {
+    #[cfg(windows)]
     windows::set_fixture_owner();
     tempfile::tempdir_in(path).unwrap()
 }

@@ -14,12 +14,14 @@ const FILE_PRESENT: &str =
 const FILE_MISSING: &str =
     "Файла на месте нет. Проверьте корзину. Если всё в порядке, нажмите «Я проверил».";
 const FILE_OTHER: &str = "По этому пути не обычный файл. Удаление не выполнялось. Нажмите «Я проверил», когда проверите путь.";
+const PERMANENT_UNCERTAIN: &str = "Операция прервана. Проверьте исходный путь и соседнюю папку .diskreview-pending-* перед закрытием записи.";
 const ACKNOWLEDGED: &str = "Проверено вручную. Путь снова можно очистить.";
 
 pub struct JournalEntry {
     pub id: i64,
     pub path: String,
     pub when: String,
+    pub permanent_bytes: Option<i64>,
     pub rule: String,
     pub status: String,
     pub message: String,
@@ -182,7 +184,7 @@ impl State {
         }))
     }
 
-    fn path() -> Result<PathBuf> {
+    pub(crate) fn path() -> Result<PathBuf> {
         let base = BaseDirs::new().ok_or(crate::i18n::text("системный профиль недоступен"))?;
         let root = if cfg!(target_os = "windows") {
             base.data_local_dir()
@@ -215,6 +217,9 @@ impl State {
                started TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                status TEXT NOT NULL DEFAULT 'pending', message TEXT NOT NULL DEFAULT ''
              );
+             CREATE TABLE IF NOT EXISTS permanent_intents (
+                 id INTEGER PRIMARY KEY REFERENCES cleanup_log(id), bytes INTEGER NOT NULL
+             );
              CREATE UNIQUE INDEX IF NOT EXISTS cleanup_pending
                ON cleanup_log(path) WHERE status IN ('pending', 'verify');",
         )?;
@@ -239,7 +244,11 @@ impl State {
         Ok(lock)
     }
 
-    pub(crate) fn cleanup_intent(&mut self, candidate: &Candidate) -> Result<(i64, Vec<PathBuf>)> {
+    pub(crate) fn cleanup_intent(
+        &mut self,
+        candidate: &Candidate,
+        mode: crate::operations::RemovalMode,
+    ) -> Result<(i64, Vec<PathBuf>)> {
         let path = candidate
             .path
             .to_str()
@@ -268,6 +277,12 @@ impl State {
             .into());
         }
         let id = tx.last_insert_rowid();
+        if mode == crate::operations::RemovalMode::Permanent {
+            tx.execute(
+                "INSERT INTO permanent_intents(id, bytes) VALUES (?1, ?2)",
+                rusqlite::params![id, i64::try_from(candidate.size())?],
+            )?;
+        }
         tx.commit()?;
         Ok((id, exclusions))
     }
@@ -293,11 +308,14 @@ impl State {
 
     fn journal_where(&self, filter: &str) -> Result<Vec<JournalEntry>> {
         let sql = format!(
-            "SELECT id, path, started, rule, status, message FROM cleanup_log WHERE {filter}"
+            "SELECT id, path, started, rule, status, message,
+                (SELECT bytes FROM permanent_intents p WHERE p.id=cleanup_log.id)
+             FROM cleanup_log WHERE {filter}"
         );
         let mut stmt = self.db.prepare(&sql)?;
         let entries = stmt.query_map([], |row| {
             Ok(JournalEntry {
+                permanent_bytes: row.get(6)?,
                 id: row.get(0)?,
                 path: row.get(1)?,
                 when: row.get(2)?,
@@ -316,6 +334,12 @@ impl State {
         let open = self.journal_where("status IN ('pending', 'verify') ORDER BY id")?;
         let mut closed = 0usize;
         for entry in open {
+            if entry.permanent_bytes.is_some() {
+                if entry.status == "pending" {
+                    self.close_journal(entry.id, "verify", crate::i18n::text(PERMANENT_UNCERTAIN))?;
+                }
+                continue;
+            }
             let decision = match (entry.status.as_str(), path_presence(Path::new(&entry.path))) {
                 (_, PathPresence::RegularFile) => Some(("failed", FILE_PRESENT)),
                 ("pending", PathPresence::Missing) => Some(("verify", FILE_MISSING)),
@@ -336,12 +360,12 @@ impl State {
 
     pub fn resolve_journal(&mut self, id: i64, decision: JournalDecision) -> Result<String> {
         let _lock = self.cleanup_lock()?;
-        let (path, status): (String, String) = self
+        let (path, status, permanent): (String, String, bool) = self
             .db
             .query_row(
-                "SELECT path, status FROM cleanup_log WHERE id=?1",
+                "SELECT path, status, EXISTS(SELECT 1 FROM permanent_intents p WHERE p.id=cleanup_log.id) FROM cleanup_log WHERE id=?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .map_err(|_| crate::i18n::text("Запись журнала не найдена."))?;
         if status != "pending" && status != "verify" {
@@ -349,6 +373,9 @@ impl State {
         }
         let (status, message) = match decision {
             JournalDecision::Acknowledge => ("checked", ACKNOWLEDGED.to_owned()),
+            JournalDecision::Recheck if permanent => {
+                ("verify", crate::i18n::text(PERMANENT_UNCERTAIN).to_owned())
+            }
             JournalDecision::Recheck => match path_presence(Path::new(&path)) {
                 PathPresence::RegularFile => ("failed", FILE_PRESENT.to_owned()),
                 PathPresence::Missing => ("verify", FILE_MISSING.to_owned()),
@@ -404,6 +431,14 @@ impl State {
                 .execute("DELETE FROM preferences WHERE key=?1", [key])?;
         }
         Ok(())
+    }
+
+    pub fn permanent_deletion(&self) -> Result<bool> {
+        Ok(self.preference("cleanup.permanent")?.as_deref() == Some("1"))
+    }
+
+    pub fn set_permanent_deletion(&self, enabled: bool) -> Result<()> {
+        self.set_preference("cleanup.permanent", enabled.then_some("1"))
     }
 
     pub fn tray_settings(&self) -> Result<TraySettings> {
