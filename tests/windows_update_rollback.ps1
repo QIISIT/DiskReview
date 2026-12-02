@@ -11,20 +11,19 @@ try {
     [IO.File]::WriteAllText($payload, 'fixture installer')
     $settings = Join-Path $folder 'user settings.txt'
     [IO.File]::WriteAllText($settings, 'preserve me')
-    $script:installerStarted = $false
-    $script:restarted = $false
+    $observed = @{ installerStarted = $false; restarted = $false }
 
     function Start-Process {
         param([string]$FilePath, [string]$WorkingDirectory, [string]$ArgumentList, [switch]$Wait, [switch]$PassThru)
         if ($FilePath -eq $payload) {
-            $script:installerStarted = $true
+            $observed.installerStarted = $true
             [IO.File]::WriteAllText($exe, 'partially installed')
             [IO.File]::Delete($settings)
             [IO.File]::WriteAllText((Join-Path $folder 'new-only.txt'), 'preserve failed output')
             return [pscustomobject]@{ ExitCode = 7 }
         }
         if ($FilePath -eq $exe -and (Get-Content -LiteralPath $exe -Raw) -eq 'old executable') {
-            $script:restarted = $true
+            $observed.restarted = $true
         } else {
             throw "Unexpected restart: $FilePath"
         }
@@ -38,7 +37,7 @@ try {
     $env:DISKREVIEW_UPDATE_KIND = 'setup'
     & "$PSScriptRoot/../crates/diskreview-desktop/src/update/apply.ps1"
 
-    if (!$installerStarted -or !$restarted) { throw 'The old version was not restarted after a failed silent setup' }
+    if (!$observed.installerStarted -or !$observed.restarted) { throw 'The old version was not restarted after a failed silent setup' }
     if ((Get-Content -LiteralPath $settings -Raw) -ne 'preserve me') { throw 'User file was not restored' }
     if (Test-Path -LiteralPath (Join-Path $folder 'new-only.txt')) { throw 'Mixed installation remained active' }
     if ((Get-Content -LiteralPath (Join-Path $folder '.diskreview-update-result') -Raw) -ne 'restored') { throw 'Missing rollback result' }
