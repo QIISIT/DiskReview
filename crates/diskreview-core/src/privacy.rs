@@ -387,7 +387,7 @@ mod tests {
 
     #[test]
     fn sqlite_sidecars_and_replaced_files_fail_recheck() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::test_tempdir();
         let path = temp.path().join("Cookies");
         fs::write(&path, b"SQLite format 3\0\x01").unwrap();
         let before = snapshot(&path, FileKind::Cookies).unwrap();

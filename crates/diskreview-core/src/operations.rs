@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn personal_confirmation_applies_to_one_unchanged_file_outside_exclusions() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let path = dir.path().join("Личный файл.txt");
         fs::write(&path, b"original").unwrap();
         let file = prepare_personal_file(&path).unwrap();
@@ -346,7 +346,7 @@ mod tests {
 
     #[test]
     fn distinguishes_an_ordinary_file_from_a_photo_without_an_extension() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let path = dir.path().join("unnamed");
         fs::write(&path, b"ordinary cache entry").unwrap();
         assert!(!prepare_personal_file(&path).unwrap().is_personal());
@@ -368,7 +368,7 @@ mod tests {
     }
 
     fn fixture() -> (tempfile::TempDir, State, Source, Candidate) {
-        fixture_in(tempfile::tempdir().unwrap(), "cache")
+        fixture_in(crate::platform::test_tempdir(), "cache")
     }
 
     fn fixture_in(
@@ -423,7 +423,7 @@ mod tests {
     fn mixed_windows_cache_path_reaches_the_real_recycle_bin() {
         let _lock = crate::recycle::windows_test_lock();
         let base = directories::BaseDirs::new().unwrap();
-        let dir = tempfile::tempdir_in(base.data_local_dir()).unwrap();
+        let dir = crate::platform::test_tempdir_in(base.data_local_dir());
         let (dir, mut state, source, candidate) =
             fixture_in(dir, r"Microsoft/Edge/User Data\Default\Code Cache/js");
         let volume = dir.path().ancestors().last().unwrap();

@@ -97,23 +97,10 @@ pub fn connect(window: &AppWindow) {
 
 fn apply(next: Schedule) -> Result<Schedule, String> {
     let state = State::open().map_err(|e| e.to_string())?;
-    let previous = state.schedule().map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    if let Err(error) = platform::configure(&exe, next).and_then(|()| {
-        state
-            .set_schedule(next)
-            .map_err(|error| std::io::Error::other(error.to_string()))
-    }) {
-        let recovery = platform::configure(&exe, previous);
-        return Err(match recovery {
-            Ok(()) => {
-                format!("Расписание не обновлено. Сохранённые настройки восстановлены. {error}")
-            }
-            Err(recovery) => format!(
-                "Расписание не обновлено. Не удалось восстановить регистрацию в системе. {error}. {recovery}"
-            ),
-        });
-    }
+    state
+        .configure_schedule(next, |schedule| platform::configure(&exe, schedule))
+        .map_err(|error| error.to_string())?;
     Ok(next)
 }
 

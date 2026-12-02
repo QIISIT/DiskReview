@@ -41,7 +41,7 @@ impl CustomRule {
             ));
         }
         platform::checked_directory(&folder)?;
-        if !platform::owned(&std::fs::symlink_metadata(&folder)?) {
+        if !platform::owned(&folder, &std::fs::symlink_metadata(&folder)?) {
             return Err(io::Error::other("Папка принадлежит другому пользователю."));
         }
         let masks: Vec<_> = masks.split(';').map(str::trim).collect();

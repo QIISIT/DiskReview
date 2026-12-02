@@ -28,8 +28,42 @@ def run(binary, args, environment):
     return json.loads(result.stdout)
 
 
+def set_windows_fixture_owner():
+    import ctypes as ct
+    from ctypes import wintypes as wt
+
+    kernel = ct.WinDLL("kernel32", use_last_error=True)
+    security = ct.WinDLL("advapi32", use_last_error=True)
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.GetCurrentProcess.restype = wt.HANDLE
+    kernel.CloseHandle.argtypes = [wt.HANDLE]
+    security.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ct.POINTER(wt.HANDLE)]
+    security.GetTokenInformation.argtypes = [
+        wt.HANDLE, ct.c_int, wt.LPVOID, wt.DWORD, ct.POINTER(wt.DWORD),
+    ]
+    security.SetTokenInformation.argtypes = [wt.HANDLE, ct.c_int, wt.LPVOID, wt.DWORD]
+    query, adjust_default = 0x0008, 0x0080
+    token_user, token_owner = 1, 4
+    token = wt.HANDLE()
+    if not security.OpenProcessToken(kernel.GetCurrentProcess(), query | adjust_default, ct.byref(token)):
+        raise ct.WinError(ct.get_last_error())
+    try:
+        size = wt.DWORD()
+        security.GetTokenInformation(token, token_user, None, 0, ct.byref(size))
+        user = ct.create_string_buffer(size.value)
+        if not security.GetTokenInformation(token, token_user, user, size.value, ct.byref(size)):
+            raise ct.WinError(ct.get_last_error())
+        # TOKEN_USER and TOKEN_OWNER both begin with the SID pointer.
+        if not security.SetTokenInformation(token, token_owner, user, ct.sizeof(ct.c_void_p)):
+            raise ct.WinError(ct.get_last_error())
+    finally:
+        kernel.CloseHandle(token)
+
+
 def main():
     binary = str(Path(sys.argv[1]).resolve())
+    if sys.platform == "win32":
+        set_windows_fixture_owner()
     with tempfile.TemporaryDirectory(prefix="diskreview-") as tmp:
         tmp = Path(tmp).resolve()
         home = tmp / "home"

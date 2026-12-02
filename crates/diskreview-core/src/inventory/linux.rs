@@ -1,13 +1,13 @@
 use super::{Application, Backup, Inventory};
-use chrono::{DateTime, Utc};
 use directories::BaseDirs;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
-type History = HashMap<String, DateTime<Utc>>;
+type History = HashMap<String, OffsetDateTime>;
 
 pub fn apps(stop: &AtomicBool, result: &mut Inventory) {
     let Some(base) = BaseDirs::new() else {
@@ -23,7 +23,7 @@ pub fn apps(stop: &AtomicBool, result: &mut Inventory) {
         "/var/lib/flatpak/exports/share".into(),
         "/var/lib/snapd/desktop".into(),
     ]);
-    let now: DateTime<Utc> = std::time::SystemTime::now().into();
+    let now = OffsetDateTime::now_utc();
     let history = read_history(data, now, &mut result.notes);
     let mut seen = HashSet::new();
     for root in roots.into_iter().filter(|path| path.is_absolute()) {
@@ -131,7 +131,7 @@ fn executable(command: &str) -> &str {
     }
 }
 
-fn read_history(data: &Path, now: DateTime<Utc>, notes: &mut Vec<String>) -> History {
+fn read_history(data: &Path, now: OffsetDateTime, notes: &mut Vec<String>) -> History {
     let mut result = History::new();
     for name in ["recent-applications.xbel", "recently-used.xbel"] {
         let body = match read_limited(&data.join(name), 8 * 1024 * 1024) {
@@ -151,8 +151,8 @@ fn read_history(data: &Path, now: DateTime<Utc>, notes: &mut Vec<String>) -> His
                 return;
             }
             if let Some(date) = date
-                .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
-                .map(|date| date.with_timezone(&Utc))
+                .and_then(|value| OffsetDateTime::parse(value, &Rfc3339).ok())
+                .map(|date| date.to_offset(UtcOffset::UTC))
                 .filter(|date| *date <= now)
             {
                 result

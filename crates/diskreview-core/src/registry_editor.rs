@@ -32,17 +32,26 @@ impl Entry {
     }
 
     pub fn details(&self) -> String {
-        self.value
+        let detail = self
+            .value
             .as_ref()
-            .map_or_else(|| "Раздел реестра".into(), describe)
+            .map_or_else(|| "Раздел реестра".into(), describe);
+        let risk =
+            RegistryPath::parse(&self.path).is_ok_and(|path| executes(&path, self.value.as_ref()));
+        if risk {
+            return format!(
+                "{detail} · Опасно: Windows или приложение может запускать код из этой записи. Изменения заблокированы."
+            );
+        }
+        detail
     }
 
     pub fn editable_text(&self) -> Option<String> {
         let path = RegistryPath::parse(&self.path).ok()?;
-        if !editable_path(&path) {
-            return None;
-        }
-        edit_text(self.value.as_ref()?)
+        let value = self.value.as_ref()?;
+        editor_allows(&path, value)
+            .then(|| edit_text(value))
+            .flatten()
     }
 }
 
@@ -119,13 +128,74 @@ fn matches_data(value: &Value, matches: &impl Fn(&str) -> bool) -> bool {
     }
 }
 
+fn executes(path: &RegistryPath, value: Option<&Value>) -> bool {
+    const EXECUTION_KEYS: &[&str] = &[
+        "Command Processor",
+        "Windows Script Host",
+        "Classes",
+        "Run",
+        "RunOnce",
+        "RunOnceEx",
+        "RunServices",
+        "RunServicesOnce",
+        "Active Setup",
+        "App Paths",
+        "Winlogon",
+        "Image File Execution Options",
+        "Shell Extensions",
+        "StartupApproved",
+        "TaskCache",
+        "Environment",
+        "AeDebug",
+        "SilentProcessExit",
+        "Shell Folders",
+        "User Shell Folders",
+    ];
+    const EXECUTION_VALUES: &[&str] = &[
+        "AutoRun",
+        "AppInit_DLLs",
+        "BootExecute",
+        "Debugger",
+        "DelegateExecute",
+        "DllName",
+        "Executable",
+        "ImagePath",
+        "Load",
+        "Script",
+        "Shell",
+        "Userinit",
+        "StubPath",
+    ];
+    path.subkey.split('\\').any(|part| {
+        EXECUTION_KEYS
+            .iter()
+            .any(|key| compare_names(key, part).is_eq())
+    }) || value.is_some_and(|value| {
+        EXECUTION_VALUES
+            .iter()
+            .any(|name| compare_names(name, &value.name).is_eq())
+    })
+}
+
+fn editor_allows(path: &RegistryPath, value: &Value) -> bool {
+    // A general-purpose registry search cannot establish that arbitrary
+    // application settings are inert. Write only to dedicated DiskReview data.
+    editable_path(path)
+        && !executes(path, Some(value))
+        && path.subkey.split('\\').nth(1).is_some_and(|part| {
+            ["DiskReview", "DiskReviewEditorTest"]
+                .iter()
+                .any(|name| compare_names(name, part).is_eq())
+        })
+}
+
 pub(crate) fn editable_path(path: &RegistryPath) -> bool {
     let allowed = path.hive == "HKCU"
         && path
             .subkey
             .split_once('\\')
             .is_some_and(|(root, _)| compare_names(root, "Software").is_eq());
-    if !allowed {
+    if !allowed || executes(path, None) {
         return false;
     }
     const READ_ONLY: &[&str] = &[
@@ -285,7 +355,7 @@ pub(crate) fn transaction_key(tx: &Transaction, path: &RegistryPath) -> io::Resu
 fn apply(edit: &Edit, undo: bool) -> io::Result<()> {
     let path = RegistryPath::parse(&edit.path)?;
     if edit.version != 1
-        || !editable_path(&path)
+        || !editor_allows(&path, &edit.before)
         || edit.before.name != edit.after.name
         || edit.before.kind != edit.after.kind
         || edit.before == edit.after
@@ -366,6 +436,32 @@ mod tests {
         assert!(!can_edit(
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
         ));
+    }
+
+    #[test]
+    fn shell_launch_points_and_unknown_software_are_read_only() {
+        let value = |name: &str| Value {
+            name: name.into(),
+            kind: 4,
+            bytes: 1u32.to_le_bytes().to_vec(),
+        };
+        let path = |name| RegistryPath::parse(name).unwrap();
+        for name in [
+            r"HKCU\Software\Microsoft\Command Processor",
+            r"HKCU\Software\Microsoft\Windows Script Host\Settings",
+            r"HKCU\Software\Classes\example\shell\open\command",
+        ] {
+            let location = path(name);
+            assert!(executes(&location, Some(&value("Example"))));
+            assert!(!editable_path(&location));
+        }
+        assert!(!editor_allows(
+            &path(r"HKCU\Software\AnotherApp"),
+            &value("Setting")
+        ));
+        let test = path(r"HKCU\Software\DiskReviewEditorTest");
+        assert!(editor_allows(&test, &value("Count")));
+        assert!(!editor_allows(&test, &value("AutoRun")));
     }
 
     #[test]

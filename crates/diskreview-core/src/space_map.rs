@@ -1,6 +1,7 @@
 //! Cancellable inspection and proportional layout of a local folder tree.
 
 use crate::{operations, platform};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -72,7 +73,28 @@ impl Tree {
 }
 
 pub fn read(root: &Path, stop: &AtomicBool, mut progress: impl FnMut(usize)) -> io::Result<Tree> {
+    let profile = directories::BaseDirs::new()
+        .ok_or_else(|| io::Error::other("Профиль пользователя недоступен."))?;
+    if !within_profile(profile.home_dir(), root) {
+        return Err(io::Error::other(
+            "Карта места ограничена папками текущего пользователя.",
+        ));
+    }
+    read_tree(root, stop, progress)
+}
+
+fn within_profile(profile: &Path, root: &Path) -> bool {
+    profile.parent().is_some()
+        && root.parent().is_some()
+        && platform::valid_path(root)
+        && platform::contains(profile, root)
+}
+
+fn read_tree(root: &Path, stop: &AtomicBool, mut progress: impl FnMut(usize)) -> io::Result<Tree> {
     platform::checked_directory(root)?;
+    if !platform::owned(root, &fs::symlink_metadata(root)?) {
+        return Err(io::Error::other("Папка принадлежит другому пользователю."));
+    }
     let volume = platform::directory_identity(root)?.volume;
     let mut tree = Tree {
         nodes: vec![Node {
@@ -96,6 +118,7 @@ pub fn read(root: &Path, stop: &AtomicBool, mut progress: impl FnMut(usize)) -> 
         volume,
         progress: &mut progress,
         tree: &mut tree,
+        files: HashSet::new(),
     };
     walk.directory(0, 0);
     tree.stopped = stop.load(Relaxed);
@@ -107,9 +130,27 @@ struct Walk<'a, F> {
     volume: u64,
     progress: &'a mut F,
     tree: &'a mut Tree,
+    files: HashSet<(u64, u64)>,
 }
 
 impl<F: FnMut(usize)> Walk<'_, F> {
+    fn count_file(&mut self, path: &Path) -> Option<u64> {
+        let file = platform::open_file(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || !platform::owned_open(&file, &meta) {
+            return None;
+        }
+        let id = platform::identity(&file, &meta).ok()?;
+        if id.volume != self.volume {
+            return None;
+        }
+        Some(if self.files.insert((id.volume, id.entry)) {
+            meta.len()
+        } else {
+            0
+        })
+    }
+
     fn directory(&mut self, parent: usize, depth: usize) {
         if depth >= MAX_DEPTH {
             self.tree.limited = true;
@@ -159,11 +200,20 @@ impl<F: FnMut(usize)> Walk<'_, F> {
             }
             let id = self.tree.nodes.len();
             let is_dir = meta.is_dir();
+            let size = if is_dir {
+                platform::owned(&path, &meta).then_some(0)
+            } else {
+                self.count_file(&path)
+            };
+            let Some(bytes) = size else {
+                self.tree.skipped += 1;
+                continue;
+            };
             self.tree.nodes.push(Node {
                 path,
                 parent: Some(parent),
                 is_dir,
-                bytes: if is_dir { 0 } else { meta.len() },
+                bytes,
                 children: Vec::new(),
             });
             if is_dir {
@@ -316,7 +366,7 @@ mod tests {
 
     #[test]
     fn folder_sizes_include_descendants_and_stop_is_honored() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::platform::test_tempdir();
         let child = root.path().join("child");
         fs::create_dir(&child).unwrap();
         fs::write(child.join("data"), [42; 100]).unwrap();
@@ -324,16 +374,56 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&child, root.path().join("shortcut")).unwrap();
 
-        let tree = read(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+        let tree = read_tree(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
         assert_eq!(tree.node(0).unwrap().bytes, 120);
         assert_eq!(tree.node(0).unwrap().children.len(), 2);
         let child_id = tree.node(0).unwrap().children[0];
         assert_eq!(tree.node(child_id).unwrap().bytes, 100);
         assert_eq!(tree.node(child_id).unwrap().parent, Some(0));
 
-        let stopped = read(root.path(), &AtomicBool::new(true), |_| {}).unwrap();
+        let stopped = read_tree(root.path(), &AtomicBool::new(true), |_| {}).unwrap();
         assert!(stopped.stopped);
         assert_eq!(stopped.entries, 0);
+    }
+
+    #[test]
+    fn only_paths_inside_the_current_profile_are_map_roots() {
+        #[cfg(windows)]
+        let (home, child, sibling, system, drive, escape) = (
+            r"C:\Users\Me",
+            r"C:\Users\Me\Pictures",
+            r"C:\Users\MeToo",
+            r"C:\Windows",
+            r"C:\",
+            r"C:\Users\Me\..\Other",
+        );
+        #[cfg(not(windows))]
+        let (home, child, sibling, system, drive, escape) = (
+            "/home/me",
+            "/home/me/Pictures",
+            "/home/mee",
+            "/usr",
+            "/",
+            "/home/me/../other",
+        );
+        assert!(within_profile(Path::new(home), Path::new(home)));
+        assert!(within_profile(Path::new(home), Path::new(child)));
+        for blocked in [sibling, system, drive, escape] {
+            assert!(!within_profile(Path::new(home), Path::new(blocked)));
+        }
+    }
+
+    #[test]
+    fn hard_link_contents_are_counted_once() {
+        let root = crate::platform::test_tempdir();
+        let original = root.path().join("original");
+        fs::write(&original, [42; 256]).unwrap();
+        fs::hard_link(original, root.path().join("alias")).unwrap();
+        let tree = read_tree(root.path(), &AtomicBool::new(false), |_| {}).unwrap();
+        let node = tree.node(0).unwrap();
+        assert_eq!(node.children.len(), 2);
+        assert_eq!(node.bytes, 256);
+        assert_eq!(tree.node(node.children[1]).unwrap().bytes, 0);
     }
 
     #[test]

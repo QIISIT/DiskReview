@@ -9,9 +9,9 @@ pub mod install_monitor;
 pub mod inventory;
 pub mod maintenance;
 pub mod operations;
+mod platform;
 #[cfg(windows)]
 pub mod privacy;
-mod platform;
 mod recycle;
 pub mod registry_cleanup;
 #[cfg(windows)]

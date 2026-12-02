@@ -1,18 +1,28 @@
-use super::{Application, Backup, Inventory, MsiProduct};
+use super::{Application, Backup, Inventory, MsiProduct, date_text};
 use crate::maintenance::windows;
-use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use time::{Date, OffsetDateTime};
 use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use winreg::{RegKey, enums::*};
 
 const BASE: &str = r"Software\Microsoft\Windows\CurrentVersion";
 
+fn compact_date(raw: &str) -> Option<Date> {
+    if raw.len() != 8 || !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let year = raw[..4].parse().ok()?;
+    let month = raw[4..6].parse::<u8>().ok()?.try_into().ok()?;
+    let day = raw[6..].parse().ok()?;
+    Date::from_calendar_date(year, month, day).ok()
+}
+
 pub fn apps(stop: &AtomicBool, result: &mut Inventory) {
-    let now: DateTime<Utc> = std::time::SystemTime::now().into();
+    let now = OffsetDateTime::now_utc();
     let history = history(now, &mut result.notes);
     let mut seen = HashSet::new();
     for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
@@ -100,7 +110,7 @@ fn strip_icon_index(value: &str) -> String {
     path.trim().trim_matches('"').into()
 }
 
-fn history(now: DateTime<Utc>, notes: &mut Vec<String>) -> HashMap<String, DateTime<Utc>> {
+fn history(now: OffsetDateTime, notes: &mut Vec<String>) -> HashMap<String, OffsetDateTime> {
     let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey(format!(
         r"{BASE}\Explorer\UserAssist\{{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}}\Count"
     ));
@@ -112,7 +122,7 @@ fn history(now: DateTime<Utc>, notes: &mut Vec<String>) -> HashMap<String, DateT
             return HashMap::new();
         }
     };
-    let mut history = HashMap::<_, DateTime<Utc>>::new();
+    let mut history = HashMap::<_, OffsetDateTime>::new();
     for (name, value) in key.enum_values().take(16384).flatten() {
         if value.bytes.len() != 72 {
             continue;
@@ -121,7 +131,9 @@ fn history(now: DateTime<Utc>, notes: &mut Vec<String>) -> HashMap<String, DateT
         let Some(seconds) = (ticks / 10_000_000).checked_sub(11_644_473_600) else {
             continue;
         };
-        let Some(date) = DateTime::from_timestamp(seconds as i64, 0).filter(|date| *date <= now)
+        let Some(date) = OffsetDateTime::from_unix_timestamp(seconds as i64)
+            .ok()
+            .filter(|date| *date <= now)
         else {
             continue;
         };
@@ -213,9 +225,7 @@ pub fn backups(stop: &AtomicBool, result: &mut Inventory) {
                     .as_deref()
                     .and_then(|d| d.get(..8))
                     .unwrap_or_default();
-                let date = chrono::NaiveDate::parse_from_str(date, "%Y%m%d")
-                    .map(|date| date.format("%d.%m.%Y").to_string())
-                    .unwrap_or_default();
+                let date = compact_date(date).map(date_text).unwrap_or_default();
                 result.backups.push(Backup {
                     name: point
                         .description

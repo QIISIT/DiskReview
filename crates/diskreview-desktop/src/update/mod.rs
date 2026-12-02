@@ -226,6 +226,8 @@ pub fn download(target: Target, release: Release) -> Result<Prepared, String> {
         .map_err(|error| format!("Не удалось прочитать пакет DiskReview. {error}"))?;
     #[cfg(target_os = "windows")]
     let digest = sha256(&payload).map_err(|error| format!("Ошибка чтения пакета. {error}"))?;
+    #[cfg(target_os = "windows")]
+    platform::verify_publisher(&payload).map_err(|error| error.to_string())?;
     Ok(Prepared {
         dir,
         payload,

@@ -297,6 +297,14 @@ fn scan_source(
                 }
             };
             let path = entry.path();
+            #[cfg(target_os = "linux")]
+            if source.kind == SourceKind::Temp
+                && !fs::symlink_metadata(&path)
+                    .is_ok_and(|metadata| platform::owned(&path, &metadata))
+            {
+                report.skipped_entries += 1;
+                continue;
+            }
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() && nested_source(source.kind) => {
                     if is_excluded(&path, protected) {
@@ -350,7 +358,7 @@ pub(crate) fn directory_chain(root: &Path, parent: &Path) -> io::Result<Vec<Iden
     for part in relative.components() {
         path.push(part);
         let metadata = fs::symlink_metadata(&path)?;
-        if !platform::owned(&metadata) {
+        if !platform::owned(&path, &metadata) {
             return Err(io::Error::other("папка принадлежит другому пользователю"));
         }
         let identity = directory_identity(&path)?;
@@ -440,6 +448,13 @@ pub(crate) fn inspect(
         SourceKind::Custom => Category::Custom,
         SourceKind::Review => Category::Other,
     };
+    // Temporary directories may contain entries supplied by another account.
+    // Drop them before composing any row that would expose their pathname.
+    #[cfg(target_os = "linux")]
+    if source.kind == SourceKind::Temp && !platform::owned(path, &metadata) {
+        return Ok(None);
+    }
+
     let row = |status, reason: &str, rule| Row {
         path: path.into(),
         source: source.label,
@@ -465,7 +480,7 @@ pub(crate) fn inspect(
             None,
         )));
     }
-    if !platform::owned(&metadata) {
+    if !platform::owned(&path, &metadata) {
         return Ok(None);
     }
     if rules::personal_extension(&ext)
@@ -501,7 +516,7 @@ pub(crate) fn inspect(
     let identity = platform::identity(&file, &opened)?;
     if !opened.is_file()
         || platform::special(&opened)
-        || !platform::owned(&opened)
+        || !platform::owned_open(&file, &opened)
         || identity.volume != directories.last().unwrap().volume
         || identity.links != 1
     {
@@ -632,15 +647,15 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
         .ok_or_else(|| io::Error::other("Папка файла недоступна."))?;
     let directories = directory_chain(root, root)?;
     let meta = fs::symlink_metadata(path)?;
-    let valid =
-        |meta: &Metadata| meta.is_file() && !platform::special(meta) && platform::owned(meta);
-    if !valid(&meta) {
+    let valid = |meta: &Metadata| meta.is_file() && !platform::special(meta);
+    if !valid(&meta) || !platform::owned(path, &meta) {
         return Err(io::Error::other("Для этого типа файла корзина недоступна."));
     }
     let mut file = platform::open_file(path)?;
     let opened = file.metadata()?;
     let identity = platform::identity(&file, &opened)?;
     if !valid(&opened)
+        || !platform::owned_open(&file, &opened)
         || identity.volume != directories[0].volume
         || identity.links != 1
         || meta.len() != opened.len()
@@ -692,7 +707,7 @@ pub(crate) fn checked_for_recycle(candidate: &Candidate) -> io::Result<fs::File>
     let opened = file.metadata()?;
     if !opened.is_file()
         || platform::special(&opened)
-        || !platform::owned(&opened)
+        || !platform::owned_open(&file, &opened)
         || platform::identity(&file, &opened)? != candidate.identity
         || opened.len() != candidate.size()
         || opened.modified()? != candidate.modified
@@ -893,7 +908,7 @@ mod tests {
 
     #[test]
     fn classification_checks_cache_format_and_protects_personal_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let root = dir.path();
         let cache = cache_entry();
         let mut corrupt = cache.clone();
@@ -946,7 +961,7 @@ mod tests {
     fn firefox_cache_requires_matching_key_and_unpinned_metadata_at_any_age() {
         use sha1::{Digest as _, Sha1};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let root = dir.path();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1004,7 +1019,7 @@ mod tests {
 
     #[test]
     fn custom_mask_preserves_personal_files_and_requires_the_original_rule() {
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = crate::platform::test_tempdir();
         let root = fixture.path();
         fs::write(root.join("plain.log"), b"example cache data").unwrap();
         fs::write(root.join("photo.log"), b"\xff\xd8\xff\xe0photo data").unwrap();
@@ -1044,7 +1059,7 @@ mod tests {
 
     #[test]
     fn nested_cache_requires_the_same_ancestors_and_current_exclusions() {
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = crate::platform::test_tempdir();
         let root = fixture.path().join("cache");
         let first = root.join("first");
         let parent = first.join("second");
@@ -1095,7 +1110,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn nested_cache_does_not_scan_through_directory_symlinks() {
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = crate::platform::test_tempdir();
         let root = fixture.path().join("cache");
         let outside = fixture.path().join("outside");
         fs::create_dir(&root).unwrap();
@@ -1110,7 +1125,7 @@ mod tests {
 
     #[test]
     fn temp_overview_respects_depth_age_and_type() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let root = dir.path();
         fs::create_dir(root.join("subdir")).unwrap();
         write_age(&root.join("subdir").join("hidden.tmp"), b"unknown", 45);
@@ -1135,7 +1150,7 @@ mod tests {
 
     #[test]
     fn classifies_only_verified_electron_cache_entries() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let kept = dir.path().join("Cookies");
         let file = dir.path().join("0000000000000001_0");
         fs::write(&kept, b"SQLite format 3\0").unwrap();
@@ -1172,7 +1187,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn temp_and_deep_candidates_use_the_same_validation_on_retry() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let root = dir.path();
         let temp = root.join("old.tmp");
         let shader = root.join("0000a91d1234ABCD.nvph");
@@ -1232,7 +1247,7 @@ mod tests {
 
     #[test]
     fn cancel_returns_partial_report() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         for id in 0..270 {
             fs::write(dir.path().join(format!("{id}.txt")), b"sample").unwrap();
         }
@@ -1251,8 +1266,8 @@ mod tests {
     #[test]
     fn does_not_open_paths_through_symlinks_or_classify_hardlinks() {
         use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
+        let other = crate::platform::test_tempdir();
         let target = other.path().join("sample");
         write_age(&target, &cache_entry(), 42);
         symlink(&target, dir.path().join("0000000000000000_0")).unwrap();

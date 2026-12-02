@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Optionally sign and verify the generated Windows installer."""
+"""Sign and verify a Windows binary using the build user's certificate store."""
 
 import argparse
 import base64
-import binascii
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+from uuid import uuid4
 
 from package import write_checksum
 
 
 PFX_SECRET = "DISKREVIEW_WINDOWS_SIGNING_PFX"
 PASSWORD_SECRET = "DISKREVIEW_WINDOWS_SIGNING_PASSWORD"
+PUBLISHER = "DISKREVIEW_WINDOWS_PUBLISHER_SHA256"
+REQUIRE_SIGNING = "DISKREVIEW_REQUIRE_SIGNING"
 TIMESTAMP_URL = "http://timestamp.digicert.com"
 
 
@@ -35,64 +39,92 @@ def find_signtool(environ):
     raise ValueError("Windows SDK SignTool was not found.")
 
 
-def sign_installer(output, environ, *, signer=find_signtool, run=subprocess.run):
+def sign(target, environ, *, signer=find_signtool, run=subprocess.run):
     encoded = "".join(environ.get(PFX_SECRET, "").split())
+    pin = environ.get(PUBLISHER, "").strip().lower()
+    expected = environ.get(REQUIRE_SIGNING, "").strip().lower() in ("true", "1")
     if not encoded:
-        print("No Windows signing certificate configured. Installer remains unsigned.")
+        if expected or pin:
+            raise ValueError("Windows signing is required and the PFX secret is missing.")
         return False
-
     password = environ.get(PASSWORD_SECRET)
     if not password:
         raise ValueError("Windows signing is configured without the PFX password.")
-    try:
-        certificate = base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error):
-        raise ValueError("The Windows signing certificate secret is not valid base64.") from None
-    if not certificate:
+    if not re.fullmatch(r"[0-9a-f]{64}", pin):
+        raise ValueError("Configure the SHA-256 fingerprint of the expected signing certificate.")
+    if not base64.b64decode(encoded, validate=True):
         raise ValueError("The Windows signing certificate is empty.")
 
+    tool = signer(environ)
+    child_env = {name: value for name, value in environ.items()
+                 if name not in (PFX_SECRET, PASSWORD_SECRET)}
+    child_env["DISKREVIEW_SIGNING_STORE"] = f"DiskReviewSigning{uuid4().hex}"
+    shell = Path(environ.get("SystemRoot", r"C:\Windows")) / r"System32\WindowsPowerShell\v1.0\powershell.exe"
+    store_command = [str(shell), "-NoProfile", "-NonInteractive", "-File",
+                     str(Path(__file__).resolve().with_name("signing_store.ps1"))]
+
+    def checked(arguments, message, **options):
+        result = run(arguments, env=child_env, check=False, stderr=subprocess.DEVNULL, **options)
+        if result.returncode != 0:
+            raise ValueError(f"{message} (exit code {result.returncode}).")
+        return result
+
+    try:
+        imported = checked(
+            store_command, "Unable to import the signing certificate",
+            input=json.dumps({"pfx": encoded, "password": password}).encode("ascii"),
+            stdout=subprocess.PIPE,
+        )
+        certificate = json.loads(imported.stdout)
+        thumbprint = certificate.get("thumbprint", "")
+        if certificate.get("sha256", "").lower() != pin or not re.fullmatch(r"[A-Fa-f0-9]{40}", thumbprint):
+            raise ValueError("The PFX certificate does not match the configured publisher.")
+        with tempfile.TemporaryDirectory(prefix=".diskreview-sign-", dir=target.parent) as staging:
+            signed = Path(staging) / target.name
+            shutil.copyfile(target, signed)
+            checked(
+                [tool, "sign", "/fd", "SHA256", "/s", child_env["DISKREVIEW_SIGNING_STORE"],
+                 "/sha1", thumbprint, "/tr", TIMESTAMP_URL, "/td", "SHA256", str(signed)],
+                "Could not sign and timestamp the Windows binary", stdout=subprocess.DEVNULL,
+            )
+            checked(
+                [tool, "verify", "/pa", "/tw", str(signed)],
+                "Could not verify the timestamped Authenticode signature", stdout=subprocess.DEVNULL,
+            )
+            signed.replace(target)
+    finally:
+        child_env["DISKREVIEW_SIGNING_STORE_CLEANUP"] = "1"
+        checked(store_command, "Could not remove the temporary signing key", stdout=subprocess.DEVNULL)
+    print("Verified timestamped Authenticode signature.")
+    return True
+
+
+def sign_installer(output, environ, **options):
     installers = sorted(Path(output).glob("DiskReview-*-Windows-x64-Setup.exe"))
     if len(installers) != 1 or not installers[0].is_file():
         raise ValueError("Expected exactly one Windows x64 installer in the package directory.")
     installer = installers[0]
-    tool = signer(environ)
-    child_env = {name: value for name, value in environ.items()
-                 if name not in (PFX_SECRET, PASSWORD_SECRET)}
-
-    def signtool(arguments, failure):
-        result = run([tool, *arguments], env=child_env, check=False,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if result.returncode != 0:
-            raise ValueError(f"{failure} (SignTool exit code {result.returncode}).")
-
-    with tempfile.TemporaryDirectory(prefix="diskreview-certificate-") as secrets:
-        pfx = Path(secrets) / "codesign.pfx"
-        pfx.write_bytes(certificate)
-        with tempfile.TemporaryDirectory(prefix=".diskreview-sign-", dir=installer.parent) as staging:
-            signed = Path(staging) / installer.name
-            shutil.copyfile(installer, signed)
-            signtool(
-                ["sign", "/fd", "SHA256", "/f", str(pfx), "/p", password,
-                 "/tr", TIMESTAMP_URL, "/td", "SHA256", str(signed)],
-                "Could not sign and timestamp the installer",
-            )
-            signtool(
-                ["verify", "/pa", "/tw", str(signed)],
-                "Could not verify the timestamped Authenticode signature",
-            )
-            signed.replace(installer)
-
-    write_checksum(installer)
-    print("Verified timestamped Authenticode signature for the Windows installer.")
-    return True
+    if sign(installer, environ, **options):
+        write_checksum(installer)
+        return True
+    marker = installer.with_name(installer.name.removesuffix("-Setup.exe") + "-UNSIGNED.txt")
+    marker.write_text("This Windows installer has no Authenticode signature.\n", encoding="ascii")
+    print("Windows signing is unconfigured. The installer is labeled unsigned.")
+    return False
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dist", type=Path, help="directory containing the generated installer")
+    parser.add_argument("dist", type=Path, nargs="?", help="directory containing the generated installer")
+    parser.add_argument("--binary", type=Path, help="application binary to sign before packaging")
     args = parser.parse_args()
+    if (args.dist is None) == (args.binary is None):
+        parser.error("specify either dist or --binary")
     try:
-        sign_installer(args.dist, os.environ)
+        if args.binary is not None:
+            sign(args.binary, os.environ)
+        else:
+            sign_installer(args.dist, os.environ)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Windows signing failed. {error}\n")
 
