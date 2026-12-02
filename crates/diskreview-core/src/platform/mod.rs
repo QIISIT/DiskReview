@@ -265,6 +265,71 @@ pub fn valid_path(path: &Path) -> bool {
         && !path.components().any(|part| part == Component::ParentDir)
 }
 
+pub(crate) fn sensitive_path(path: &Path, verified_cache: bool) -> bool {
+    let parts: Vec<_> = path
+        .components()
+        .filter_map(|part| part.as_os_str().to_str().map(str::to_ascii_lowercase))
+        .collect();
+    let Some((name, folders)) = parts.split_last() else {
+        return false;
+    };
+    if crate::rules::credential_name(name)
+        || [
+            "cookies",
+            "cookies-journal",
+            "cookies.sqlite",
+            "logins.json",
+            "login data",
+            "login data for account",
+            "key4.db",
+            "web data",
+            "local state",
+        ]
+        .contains(&name.as_str())
+        || folders.iter().any(|part| {
+            matches!(
+                part.as_str(),
+                ".ssh"
+                    | ".gnupg"
+                    | ".aws"
+                    | ".kube"
+                    | ".azure"
+                    | ".docker"
+                    | "1password"
+                    | "bitwarden"
+                    | "keepass"
+                    | "keepassxc"
+                    | "lastpass"
+                    | "enpass"
+                    | "proton pass"
+                    | "protonpass"
+                    | "password safe"
+            )
+        })
+    {
+        return true;
+    }
+    !verified_cache
+        && folders.iter().any(|part| {
+            matches!(
+                part.as_str(),
+                ".config"
+                    | ".mozilla"
+                    | "user data"
+                    | "firefox"
+                    | "chromium"
+                    | "google-chrome"
+                    | "google-chrome-beta"
+                    | "brave-browser"
+                    | "microsoft-edge"
+                    | "vivaldi"
+                    | "opera"
+                    | "opera stable"
+                    | "thunderbird"
+            )
+        })
+}
+
 pub fn checked_directory(path: &Path) -> io::Result<()> {
     if !valid_path(path) {
         return Err(io::Error::other(crate::i18n::text(

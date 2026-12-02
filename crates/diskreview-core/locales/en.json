@@ -1087,5 +1087,12 @@
   "фоновые загрузки и обмен могут замедлиться.": "background downloads and peer transfers may slow down.",
   "целевой путь отсутствует": "target path is missing",
   "чтение данных Windows остановлено": "Windows data collection stopped",
-  "этот ПК делится подключением или программы зависят от ICS.": "the PC shares a connection or programs depend on ICS."
+  "этот ПК делится подключением или программы зависят от ICS.": "the PC shares a connection or programs depend on ICS.",
+  "Путь может содержать конфиденциальные данные. Безвозвратное удаление запрещено.": "This path may contain sensitive data and is protected from permanent deletion.",
+  "Для файла без распознанного правила подтвердите полный путь отдельно.": "Confirm the entire path separately for a file without a recognized rule.",
+  "Подтвердите полные пути файлов без распознанного правила": "Confirm the full paths of files without a recognized rule",
+  "Подтвердить пути и удалить": "Confirm paths and delete",
+  "Файл восстановлен: {}": "Restored file: {}",
+  "Не удалось восстановить прерванное удаление: {error}": "Could not recover the interrupted deletion: {error}",
+  "Восстановлен": "Restored"
 }

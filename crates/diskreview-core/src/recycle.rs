@@ -806,7 +806,7 @@ mod windows_policy {
             let error = put(&candidate).unwrap_err();
             assert_eq!(fs::read(&path).unwrap(), b"keep");
             assert!(error.to_string().contains("отключена"), "{error}");
-            crate::operations::RemovalMode::Permanent
+            crate::operations::RemovalMode::PermanentReviewed
                 .remove(&candidate)
                 .unwrap();
             assert!(!path.exists());

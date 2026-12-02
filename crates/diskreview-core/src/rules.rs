@@ -147,6 +147,27 @@ pub(crate) fn personal_extension(ext: &str) -> bool {
     )
 }
 
+/// Cover compound names such as key.pem.tmp and the common extensionless SSH keys.
+pub(crate) fn credential_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    if name.split('.').next().is_some_and(|stem| {
+        matches!(
+            stem,
+            "id_rsa" | "id_ed25519" | "id_ed25519_sk" | "id_ecdsa" | "id_ecdsa_sk" | "id_dsa"
+        )
+    }) || name == ".env"
+        || name.starts_with(".env.")
+    {
+        return true;
+    }
+    name.split('.').skip(1).any(|suffix| {
+        matches!(
+            suffix,
+            "pem" | "key" | "p12" | "pfx" | "crt" | "cer" | "asc" | "gpg" | "kdbx" | "env" | "ovpn"
+        )
+    })
+}
+
 pub(crate) fn personal_signature(data: &[u8]) -> bool {
     let prefixes: &[&[u8]] = &[
         b"\xff\xd8\xff",

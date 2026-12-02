@@ -45,6 +45,14 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn paths_requiring_confirmation(&self) -> Vec<PathBuf> {
+        self.files
+            .iter()
+            .filter(|file| file.candidate.needs_path_confirmation())
+            .map(|file| file.candidate.path().to_owned())
+            .collect()
+    }
+
     pub fn file_totals(&self) -> (usize, u64) {
         (
             self.files.len(),

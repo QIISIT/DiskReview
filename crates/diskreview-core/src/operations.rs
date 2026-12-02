@@ -34,19 +34,25 @@ pub enum RemovalMode {
     #[default]
     Trash,
     Permanent,
+    PermanentReviewed,
 }
 
 impl RemovalMode {
     pub(crate) fn remove(self, file: &Candidate) -> io::Result<()> {
         match self {
             Self::Trash => crate::recycle::put(file),
-            Self::Permanent => crate::permanent::remove(file),
+            Self::Permanent => crate::permanent::remove(file, false),
+            Self::PermanentReviewed => crate::permanent::remove(file, true),
         }
     }
+    pub(crate) fn is_permanent(self) -> bool {
+        matches!(self, Self::Permanent | Self::PermanentReviewed)
+    }
+
     fn success(self) -> Outcome {
         match self {
             Self::Trash => Outcome::Moved,
-            Self::Permanent => Outcome::Deleted,
+            Self::Permanent | Self::PermanentReviewed => Outcome::Deleted,
         }
     }
 }
@@ -168,6 +174,10 @@ impl PersonalFile {
 
     pub fn size(&self) -> u64 {
         self.0.size()
+    }
+
+    pub fn path(&self) -> &Path {
+        self.0.path()
     }
 
     pub fn is_personal(&self) -> bool {
@@ -361,7 +371,7 @@ pub(crate) fn process(
                         RemovalMode::Trash => {
                             (Outcome::Moved, "Передано системной корзине.".into())
                         }
-                        RemovalMode::Permanent => (
+                        RemovalMode::Permanent | RemovalMode::PermanentReviewed => (
                             Outcome::Deleted,
                             crate::i18n::text("Удалено безвозвратно.").into(),
                         ),

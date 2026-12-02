@@ -84,6 +84,8 @@ pub fn connect(window: &AppWindow, start_hidden: bool) -> Result<Tray, slint::Pl
         if prevent_busy_exit(&window) {
             return CloseRequestResponse::KeepWindowShown;
         }
+        window.invoke_confirm_disposition(false);
+        window.invoke_dismiss_disposition();
         let current = ui.borrow();
         if current.ready && current.settings.hide {
             return CloseRequestResponse::HideWindow;
@@ -248,6 +250,8 @@ impl Session {
                 .with_winit_window(|winit| winit.is_minimized() == Some(true))
                 .unwrap_or_default()
         {
+            window.invoke_confirm_disposition(false);
+            window.invoke_dismiss_disposition();
             window.window().set_minimized(false);
             let _ = window.hide();
         }

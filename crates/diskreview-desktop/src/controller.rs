@@ -93,6 +93,25 @@ type RemovalWork =
 struct PendingRemoval {
     work: RemovalWork,
     section: i32,
+    expires: Instant,
+    paths: Vec<PathBuf>,
+    reviewing_paths: bool,
+}
+
+impl PendingRemoval {
+    fn current_for(&self, section: i32, now: Instant) -> bool {
+        self.section == section && now < self.expires
+    }
+
+    fn confirmed_mode(&self) -> Option<RemovalMode> {
+        if self.paths.is_empty() {
+            Some(RemovalMode::Permanent)
+        } else if self.reviewing_paths {
+            Some(RemovalMode::PermanentReviewed)
+        } else {
+            None
+        }
+    }
 }
 
 struct Job {
@@ -149,7 +168,6 @@ struct Controller {
     install_cleaned: BTreeSet<usize>,
     pending: Option<Action>,
     pending_removal: Option<PendingRemoval>,
-    confirmed_permanent: bool,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
     maintenance_notes: Vec<String>,
@@ -231,7 +249,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         let Some(window) = owner.upgrade() else {
             return;
         };
-        let mut controller = app.borrow_mut();
+        let controller = app.borrow();
         if controller.job.is_some() || controller.pending_removal.is_some() {
             return;
         }
@@ -239,7 +257,6 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             match state.set_permanent_deletion(enabled) {
                 Ok(()) => {
                     window.set_permanent_deletion(enabled);
-                    controller.confirmed_permanent = false;
                 }
                 Err(error) => window.set_status(error.to_string().into()),
             }
@@ -252,17 +269,28 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             return;
         };
         let mut controller = app.borrow_mut();
-        let Some(pending) = controller.pending_removal.take() else {
+        if !confirmed {
+            controller.pending_personal = None;
+        }
+        let Some(mut pending) = controller.pending_removal.take() else {
             return;
         };
         if confirmed
             && controller.job.is_none()
-            && window.get_section() == pending.section
+            && pending.current_for(window.get_section(), Instant::now())
             && window.get_permanent_deletion()
             && window.get_native_profile()
         {
-            controller.confirmed_permanent = true;
-            controller.run_removal(&window, RemovalMode::Permanent, pending.work);
+            if let Some(mode) = pending.confirmed_mode() {
+                controller.run_removal(&window, mode, pending.work);
+            } else {
+                pending.reviewing_paths = true;
+                window.set_disposition_paths(model(
+                    pending.paths.iter().map(|path| path_text(Some(path))),
+                ));
+                controller.pending_removal = Some(pending);
+                window.invoke_show_path_disposition();
+            }
         }
     });
     let weak_controller = Rc::downgrade(&shared);
@@ -568,6 +596,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     window.on_cleanup_category_mark(move |id, chosen| {
         if let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) {
             let mut ctrl = app.borrow_mut();
+            ctrl.cancel_pending_removal(&window);
             if ctrl.job.is_none()
                 && let Some(&group) = ctrl.cleanup_groups.get(id)
             {
@@ -803,6 +832,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     window.on_mark_requested(move |id, chosen| {
         if let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) {
             let mut ctrl = app.borrow_mut();
+            ctrl.cancel_pending_removal(&window);
             if ctrl.job.is_none() && ctrl.candidate(id).is_some() {
                 if chosen {
                     ctrl.marked.insert(id);
@@ -819,6 +849,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     window.on_mark_all(move |chosen| {
         if let Some(window) = weak.upgrade() {
             let mut ctrl = app.borrow_mut();
+            ctrl.cancel_pending_removal(&window);
             if ctrl.job.is_none() {
                 let group = ctrl.result_group.filter(|_| window.get_cleanup_files());
                 ctrl.mark_candidates(group, chosen);
@@ -879,9 +910,14 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 && matches!(window.get_section(), 1 | 2)
                 && window.get_native_profile()
             {
-                ctrl.request_removal(&window, (1, file.size()), move |mode, stop, _| {
-                    Event::Cleaned(operations::remove_personal_file(&file, stop, mode))
-                });
+                ctrl.request_removal(
+                    &window,
+                    (1, file.size()),
+                    vec![file.path().to_owned()],
+                    move |mode, stop, _| {
+                        Event::Cleaned(operations::remove_personal_file(&file, stop, mode))
+                    },
+                );
             }
         }
     });
@@ -990,19 +1026,24 @@ fn bind_privacy(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             return;
         };
         controller.reset_privacy(&window);
-        controller.request_removal(&window, plan.file_totals(), move |mode, stop, _| {
-            Event::PrivacyApplied(privacy::clean(plan, stop, mode).map(|report| {
-                (
-                    diskreview_core::localized_format!(
-                        "Обработано файлов: {}. Очищено параметров реестра: {}. Пропущено: {}.",
-                        report.moved,
-                        report.registry_values,
-                        report.skipped
-                    ),
-                    report.notes,
-                )
-            }))
-        });
+        controller.request_removal(
+            &window,
+            plan.file_totals(),
+            plan.paths_requiring_confirmation(),
+            move |mode, stop, _| {
+                Event::PrivacyApplied(privacy::clean(plan, stop, mode).map(|report| {
+                    (
+                        diskreview_core::localized_format!(
+                            "Обработано файлов: {}. Очищено параметров реестра: {}. Пропущено: {}.",
+                            report.moved,
+                            report.registry_values,
+                            report.skipped
+                        ),
+                        report.notes,
+                    )
+                }))
+            },
+        );
     });
 
     let app = shared.clone();
@@ -1271,13 +1312,18 @@ fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         else {
             return;
         };
-        controller.request_removal(&window, review.file_totals(), move |mode, stop, _| {
-            Event::InstallApplied(
-                install::clean(review, stop, mode),
-                install::backups(),
-                Some(index),
-            )
-        });
+        controller.request_removal(
+            &window,
+            review.file_totals(),
+            review.paths_requiring_confirmation(),
+            move |mode, stop, _| {
+                Event::InstallApplied(
+                    install::clean(review, stop, mode),
+                    install::backups(),
+                    Some(index),
+                )
+            },
+        );
     });
     let app = shared.clone();
     let weak = window.as_weak();
@@ -1333,6 +1379,7 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             return;
         };
         let mut controller = app.borrow_mut();
+        controller.cancel_pending_removal(&window);
         if !controller.map_available(&window) {
             return;
         }
@@ -1355,6 +1402,7 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
     window.on_map_navigate(move |action| {
         let Some(window) = weak.upgrade() else { return };
         let mut controller = app.borrow_mut();
+        controller.cancel_pending_removal(&window);
         if !controller.map_available(&window) || controller.map_review.is_some() {
             return;
         }
@@ -1437,6 +1485,7 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
     window.on_map_back(move || {
         let Some(window) = weak.upgrade() else { return };
         let mut controller = app.borrow_mut();
+        controller.cancel_pending_removal(&window);
         if !controller.map_available(&window) {
             return;
         }
@@ -1469,9 +1518,12 @@ fn bind_map(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
         let file = review.files.remove(id);
         controller.map_selected = None;
         controller.render_map(&window);
-        controller.request_removal(&window, (1, file.bytes()), move |mode, stop, _| {
-            Event::MapCleaned(file.clean(stop, mode))
-        });
+        controller.request_removal(
+            &window,
+            (1, file.bytes()),
+            vec![file.path.clone()],
+            move |mode, stop, _| Event::MapCleaned(file.clean(stop, mode)),
+        );
     });
 }
 
@@ -2181,6 +2233,10 @@ impl Controller {
                 plan.iter()
                     .fold(0u64, |sum, file| sum.saturating_add(file.size())),
             ),
+            plan.iter()
+                .filter(|candidate| candidate.needs_path_confirmation())
+                .map(|candidate| candidate.path().to_owned())
+                .collect(),
             move |mode, stop, send| {
                 Event::Cleaned(operations::clean_confirmed(
                     &plan,
@@ -2279,7 +2335,15 @@ impl Controller {
         window.set_confirm_label(label.into());
     }
 
+    fn cancel_pending_removal(&mut self, window: &AppWindow) {
+        let personal = self.pending_personal.take().is_some();
+        if self.pending_removal.take().is_some() || personal {
+            window.invoke_dismiss_disposition();
+        }
+    }
+
     fn clear_confirmation(&mut self, window: &AppWindow) {
+        self.cancel_pending_removal(window);
         self.pending = None;
         window.set_confirm_title("".into());
     }
@@ -2288,6 +2352,7 @@ impl Controller {
         &mut self,
         window: &AppWindow,
         totals: (usize, u64),
+        paths: Vec<PathBuf>,
         work: impl FnOnce(RemovalMode, &AtomicBool, &mpsc::SyncSender<Event>) -> Event + Send + 'static,
     ) {
         if self.job.is_some() || self.pending_removal.is_some() {
@@ -2295,12 +2360,13 @@ impl Controller {
         }
         if totals.0 == 0 || !window.get_permanent_deletion() {
             self.run_removal(window, RemovalMode::Trash, Box::new(work));
-        } else if self.confirmed_permanent {
-            self.run_removal(window, RemovalMode::Permanent, Box::new(work));
         } else {
             self.pending_removal = Some(PendingRemoval {
                 work: Box::new(work),
                 section: window.get_section(),
+                expires: Instant::now() + Duration::from_secs(120),
+                paths,
+                reviewing_paths: false,
             });
             window.set_disposition_totals(
                 diskreview_core::localized_format!("Файлов: {} · {} Б", totals.0, totals.1).into(),
@@ -2322,6 +2388,7 @@ impl Controller {
         label: &str,
         run: impl FnOnce(&AtomicBool, &mpsc::SyncSender<Event>) -> Event + Send + 'static,
     ) {
+        self.cancel_pending_removal(window);
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let (send, events) = mpsc::sync_channel(16);
@@ -2353,6 +2420,12 @@ impl Controller {
     }
 
     fn poll(&mut self, window: &AppWindow) {
+        if self.pending_removal.as_ref().is_some_and(|pending| {
+            !pending.current_for(window.get_section(), Instant::now())
+                || !window.get_native_profile()
+        }) {
+            self.cancel_pending_removal(window);
+        }
         if self
             .instance
             .as_ref()
@@ -3913,6 +3986,7 @@ fn journal_text(entry: &JournalEntry) -> String {
     let caption = match entry.status.as_str() {
         "moved" => "В корзине",
         "deleted" => diskreview_core::i18n::text("Удалён безвозвратно"),
+        "restored" => diskreview_core::i18n::text("Восстановлен"),
         "skipped" => "Пропущен",
         "failed" => "Ошибка",
         "checked" => "Проверено",
@@ -3975,4 +4049,32 @@ pub(crate) fn size_text(bytes: u64) -> String {
         value /= 1024.;
     }
     unreachable!()
+}
+
+#[cfg(test)]
+mod removal_tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_expires_and_requires_an_additional_path_review_when_needed() {
+        let now = Instant::now();
+        let mut pending = PendingRemoval {
+            work: Box::new(|_, _, _| Event::PlanExpired),
+            section: 5,
+            expires: now + Duration::from_secs(120),
+            paths: vec![PathBuf::from("fixture.tmp")],
+            reviewing_paths: false,
+        };
+        assert!(pending.current_for(5, now));
+        assert!(!pending.current_for(8, now));
+        assert!(!pending.current_for(5, pending.expires));
+        assert_eq!(pending.confirmed_mode(), None);
+        pending.reviewing_paths = true;
+        assert_eq!(
+            pending.confirmed_mode(),
+            Some(RemovalMode::PermanentReviewed)
+        );
+        pending.paths.clear();
+        assert_eq!(pending.confirmed_mode(), Some(RemovalMode::Permanent));
+    }
 }
