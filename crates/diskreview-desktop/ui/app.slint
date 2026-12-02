@@ -8,12 +8,19 @@ import { StartupManager, StartupRow } from "startup.slint";
 export { StartupRow }
 import { LeftoverRow, LeftoverReview } from "leftovers.slint";
 export { LeftoverRow }
+import { InstallMonitor, InstallRow } from "install-monitor.slint";
+export { InstallRow }
+import { EditorRow, RegistryEditor } from "registry-editor.slint";
+export { EditorRow }
+import { RegistrySnapshots } from "registry-snapshot.slint";
 import { PrivacyView } from "privacy.slint";
 import { ScanSchedule } from "schedule.slint";
 import { ThemeSettings } from "theme.slint";
 import { UpdateSettings } from "update.slint";
-import { ChartRow, ConfirmAction, InventoryView, ServiceRow, ServicesView, SpaceMap, SystemRow, WindowsSettings } from "system-views.slint";
-export { ChartRow, ServiceRow, SystemRow }
+import { FolderMap, MapRow, MapTile } from "space-map.slint";
+export { MapRow, MapTile }
+import { ConfirmAction, InventoryView, ServiceRow, ServicesView, SystemRow, WindowsSettings } from "system-views.slint";
+export { ServiceRow, SystemRow }
 
 export struct DisplayRow {
     id: int,
@@ -220,6 +227,31 @@ export component AppWindow inherits Window {
     callback privacy_reset();
     callback privacy_apply();
     callback privacy_restore(int);
+    in property <[string]> snapshot-list;
+    in property <[string]> snapshot-lines;
+    in property <bool> snapshot-has-diff;
+    in property <string> snapshot-status;
+    callback snapshot_capture(string);
+    callback snapshot_compare(int, int);
+    callback snapshot_clear_diff();
+    callback snapshot_export(int, string);
+    in property <[EditorRow]> editor-entries;
+    in property <[string]> editor-backups;
+    in property <string> editor-status;
+    in-out property <int> editor-selected: -1;
+    callback editor_search(string, string);
+    callback editor_write(int, string);
+    callback editor_undo(int);
+    in property <[InstallRow]> install-changes;
+    in property <[string]> install-backups;
+    in property <string> install-status;
+    in property <bool> install-watching;
+    in-out property <int> install-selected: -1;
+    callback install_start(string, string, bool);
+    callback install_finish();
+    callback install_discard();
+    callback install_clean(int);
+    callback install_restore(int);
     in property <[RegistryRow]> registry-rows;
     in property <string> registry-message: "Проверку можно запустить здесь или из глубокой очистки.";
     in property <[string]> registry-backups;
@@ -232,7 +264,20 @@ export component AppWindow inherits Window {
     in property <bool> inventory-scanned;
     in-out property <string> inventory-query;
     in-out property <bool> rare-apps: true;
-    in property <[ChartRow]> chart;
+    in property <[MapTile]> map-tiles;
+    in property <[MapRow]> map-rows;
+    in-out property <string> map-path;
+    in property <string> map-current;
+    in property <string> map-selection;
+    in property <string> map-note: "Выберите папку или диск. Размеры рассчитываются по обычным файлам.";
+    in property <int> map-selected: -1;
+    in property <string> map-page;
+    in property <bool> map-prev;
+    in property <bool> map-next;
+    in property <bool> map-up;
+    in property <bool> map-drill;
+    in property <bool> map-review;
+    in property <bool> map-personal;
     in property <[ServiceRow]> services;
     in-out property <string> service-query;
     in property <string> service-message;
@@ -291,7 +336,13 @@ export component AppWindow inherits Window {
     callback settings_requested(int);
     callback services_requested();
     callback services_filtered();
-    callback map_group_requested(int);
+    callback map_scan(string);
+    callback map_pick(int);
+    callback map_navigate(int);
+    callback map_open();
+    callback map_prepare_review();
+    callback map_back();
+    callback map_clean();
     callback clear_map_group();
     callback service_requested(int, bool);
     callback component_requested(int);
@@ -361,13 +412,27 @@ export component AppWindow inherits Window {
                             root.section == 5 ? "Проверка плана" :
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
-                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : root.section == 11 ? "Следы активности" : "Журнал";
+                            root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : root.section == 11 ? "Следы активности" :
+                            root.section == 12 ? "Снимки реестра" : root.section == 13 ? "Редактор реестра" :
+                            root.section == 14 ? "Наблюдение установки" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                         overflow: elide;
+                    }
+                    if root.section == 6 && root.native-windows : Action {
+                        label: "Наблюдение установки"; enabled: !root.busy;
+                        clicked => { root.section_requested(14); }
+                    }
+                    if root.section == 9 && root.native-windows : Action {
+                        label: "Снимки"; enabled: !root.busy;
+                        clicked => { root.section_requested(12); }
+                    }
+                    if root.section == 9 && root.native-windows : Action {
+                        label: "Редактор и поиск"; enabled: !root.busy;
+                        clicked => { root.section_requested(13); }
                     }
                     if root.section == 3 && !root.busy && root.settings-tab >= 5 : Action {
                         label: "К настройкам";
@@ -886,6 +951,38 @@ export component AppWindow inherits Window {
                     restore(index) => { root.privacy_restore(index); }
                 }
 
+                if root.section == 14 && root.native-windows : InstallMonitor {
+                    vertical-stretch: 1;
+                    changes: root.install-changes; backups: root.install-backups;
+                    status: root.install-status; watching: root.install-watching; busy: root.busy;
+                    selected <=> root.install-selected;
+                    back => { root.section_requested(6); }
+                    start(folder, branch, dedicated) => { root.install_start(folder, branch, dedicated); }
+                    finish => { root.install_finish(); }
+                    discard => { root.install_discard(); }
+                    clean(id) => { root.install_clean(id); }
+                    restore(id) => { root.install_restore(id); }
+                }
+                if root.section == 13 && root.native-windows : RegistryEditor {
+                    vertical-stretch: 1;
+                    entries: root.editor-entries; backups: root.editor-backups;
+                    status: root.editor-status; busy: root.busy; selected <=> root.editor-selected;
+                    back => { root.section_requested(9); }
+                    search(branch, query) => { root.editor_search(branch, query); }
+                    write-value(id, data) => { root.editor_write(id, data); }
+                    undo(id) => { root.editor_undo(id); }
+                }
+                if root.section == 12 && root.native-windows : RegistrySnapshots {
+                    vertical-stretch: 1;
+                    snapshots: root.snapshot-list; lines: root.snapshot-lines;
+                    has-diff: root.snapshot-has-diff; status: root.snapshot-status; busy: root.busy;
+                    back => { root.section_requested(9); }
+                    capture(branches) => { root.snapshot_capture(branches); }
+                    compare(older, newer) => { root.snapshot_compare(older, newer); }
+                    clear-diff => { root.snapshot_clear_diff(); }
+                    export-file(index, destination) => { root.snapshot_export(index, destination); }
+                }
+
                 if root.section == 9 && root.native-windows : RegistryCleanup {
                     vertical-stretch: 1;
                     rows: root.registry-rows; chosen: root.registry-count; busy: root.busy;
@@ -896,10 +993,21 @@ export component AppWindow inherits Window {
                     apply(index) => { root.registry_apply(index); }
                 }
 
-                if root.section == 8 : SpaceMap {
+                if root.section == 8 : FolderMap {
                     vertical-stretch: 1;
-                    rows: root.chart;
-                    picked(id) => { root.map_group_requested(id); }
+                    current: root.map-current; status: root.map-note; selected-path: root.map-selection;
+                    page: root.map-page; can-prev: root.map-prev; can-next: root.map-next;
+                    can-up: root.map-up; can-drill: root.map-drill; busy: root.busy;
+                    reviewing: root.map-review; personal: root.map-personal;
+                    selected: root.map-selected; rows: root.map-rows; tiles: root.map-tiles;
+                    path <=> root.map-path;
+                    scan(path) => { root.map_scan(path); }
+                    pick(id) => { root.map_pick(id); }
+                    navigate(action) => { root.map_navigate(action); }
+                    open => { root.map_open(); }
+                    review => { root.map_prepare_review(); }
+                    back => { root.map_back(); }
+                    clean => { root.map_clean(); }
                 }
 
                 if root.section == 4 : VerticalLayout {
