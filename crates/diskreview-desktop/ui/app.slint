@@ -8,6 +8,8 @@ import { StartupManager, StartupRow } from "startup.slint";
 export { StartupRow }
 import { LeftoverRow, LeftoverReview } from "leftovers.slint";
 export { LeftoverRow }
+import { InstallMonitor, InstallRow } from "install-monitor.slint";
+export { InstallRow }
 import { EditorRow, RegistryEditor } from "registry-editor.slint";
 export { EditorRow }
 import { RegistrySnapshots } from "registry-snapshot.slint";
@@ -238,6 +240,16 @@ export component AppWindow inherits Window {
     callback editor_search(string, string);
     callback editor_write(int, string);
     callback editor_undo(int);
+    in property <[InstallRow]> install-changes;
+    in property <[string]> install-backups;
+    in property <string> install-status;
+    in property <bool> install-watching;
+    in-out property <int> install-selected: -1;
+    callback install_start(string, string, bool);
+    callback install_finish();
+    callback install_discard();
+    callback install_clean(int);
+    callback install_restore(int);
     in property <[RegistryRow]> registry-rows;
     in property <string> registry-message: "Проверку можно запустить здесь или из глубокой очистки.";
     in property <[string]> registry-backups;
@@ -380,13 +392,18 @@ export component AppWindow inherits Window {
                             root.section == 6 ? "Приложения" :
                             root.section == 7 ? "Резервные копии" :
                             root.section == 8 ? "Карта места" : root.section == 9 ? "Очистка реестра" : root.section == 10 ? "Остатки после удаления" : root.section == 11 ? "Следы активности" :
-                            root.section == 12 ? "Снимки реестра" : root.section == 13 ? "Редактор реестра" : "Журнал";
+                            root.section == 12 ? "Снимки реестра" : root.section == 13 ? "Редактор реестра" :
+                            root.section == 14 ? "Наблюдение установки" : "Журнал";
                         font-size: 27px;
                         font-weight: 700;
                         color: Colors.ink;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                         overflow: elide;
+                    }
+                    if root.section == 6 && root.native-windows : Action {
+                        label: "Наблюдение установки"; enabled: !root.busy;
+                        clicked => { root.section_requested(14); }
                     }
                     if root.section == 9 && root.native-windows : Action {
                         label: "Снимки"; enabled: !root.busy;
@@ -913,6 +930,18 @@ export component AppWindow inherits Window {
                     restore(index) => { root.privacy_restore(index); }
                 }
 
+                if root.section == 14 && root.native-windows : InstallMonitor {
+                    vertical-stretch: 1;
+                    changes: root.install-changes; backups: root.install-backups;
+                    status: root.install-status; watching: root.install-watching; busy: root.busy;
+                    selected <=> root.install-selected;
+                    back => { root.section_requested(6); }
+                    start(folder, branch, dedicated) => { root.install_start(folder, branch, dedicated); }
+                    finish => { root.install_finish(); }
+                    discard => { root.install_discard(); }
+                    clean(id) => { root.install_clean(id); }
+                    restore(id) => { root.install_restore(id); }
+                }
                 if root.section == 13 && root.native-windows : RegistryEditor {
                     vertical-stretch: 1;
                     entries: root.editor-entries; backups: root.editor-backups;

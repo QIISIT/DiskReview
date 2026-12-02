@@ -1,9 +1,9 @@
-#[cfg(windows)]
-use crate::EditorRow;
 use crate::{
     AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, PlanRow,
     RegistryRow, ServiceRow, SystemRow,
 };
+#[cfg(windows)]
+use crate::{EditorRow, InstallRow};
 use diskreview_core::{
     custom_rules::CustomRule,
     inventory::{self, Inventory},
@@ -14,7 +14,9 @@ use diskreview_core::{
     state::{Appearance, JournalDecision, JournalEntry, State},
 };
 #[cfg(windows)]
-use diskreview_core::{privacy, registry_editor as editor, registry_snapshot as snapshots};
+use diskreview_core::{
+    install_monitor as install, privacy, registry_editor as editor, registry_snapshot as snapshots,
+};
 use slint::{Color, ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,6 +51,21 @@ enum Event {
     EditorSearched(Result<editor::Matches, String>),
     #[cfg(windows)]
     EditorBackups(Result<Vec<editor::Backup>, String>, String),
+    #[cfg(windows)]
+    InstallStarted(Result<install::Watch, String>),
+    #[cfg(windows)]
+    InstallFinished(Result<install::Report, String>),
+    #[cfg(windows)]
+    InstallLoaded(
+        Result<Option<install::Report>, String>,
+        Result<Vec<PathBuf>, String>,
+    ),
+    #[cfg(windows)]
+    InstallApplied(
+        Result<String, String>,
+        Result<Vec<PathBuf>, String>,
+        Option<usize>,
+    ),
     RegistryApplied(Result<String, String>, RegistryScan),
     InventoryUpdated(Inventory),
     Services(Result<ServiceList, String>),
@@ -95,6 +112,14 @@ struct Controller {
     editor_entries: Vec<editor::Entry>,
     #[cfg(windows)]
     editor_backups: Vec<editor::Backup>,
+    #[cfg(windows)]
+    install_watch: Option<Arc<install::Watch>>,
+    #[cfg(windows)]
+    install_report: Option<install::Report>,
+    #[cfg(windows)]
+    install_backups: Vec<PathBuf>,
+    #[cfg(windows)]
+    install_cleaned: BTreeSet<usize>,
     pending: Option<Action>,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
@@ -325,6 +350,18 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 6 | 7 => controller.refresh_inventory(&window),
                 9 => controller.refresh_registry(&window),
                 #[cfg(windows)]
+                14 if controller.job.is_none()
+                    && controller.install_report.is_none()
+                    && controller.install_watch.is_none() =>
+                {
+                    controller.launch(
+                        &window,
+                        "Загружаем последний отчёт…",
+                        |_, _| Event::InstallLoaded(install::latest(), install::backups()),
+                    );
+                    window.set_cancelable(false);
+                }
+                #[cfg(windows)]
                 13 if controller.job.is_none() => {
                     controller.clear_editor(&window);
                     controller.launch(
@@ -406,6 +443,8 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     bind_snapshots(window, &shared);
     #[cfg(windows)]
     bind_editor(window, &shared);
+    #[cfg(windows)]
+    bind_install(window, &shared);
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -905,6 +944,115 @@ fn bind_editor(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
     });
 }
 
+#[cfg(windows)]
+fn bind_install(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_start(move |folder, branch, dedicated| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some()
+            || controller.install_watch.is_some()
+            || window.get_section() != 14
+            || !window.get_native_windows()
+        {
+            return;
+        }
+        window.set_install_selected(-1);
+        let folder = folder.to_string();
+        let branch = branch.to_string();
+        controller.launch(
+            &window,
+            "Создаём исходный снимок установки…",
+            move |stop, _| Event::InstallStarted(install::start(&folder, &branch, dedicated, stop)),
+        );
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_finish(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 14 {
+            return;
+        }
+        let Some(watch) = controller.install_watch.clone() else {
+            return;
+        };
+        controller.launch(
+            &window,
+            "Сравниваем файлы и параметры…",
+            move |stop, _| Event::InstallFinished(install::finish(&watch, stop)),
+        );
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_discard(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_none() && window.get_section() == 14 {
+            controller.install_watch = None;
+            window.set_install_watching(false);
+            window.set_install_status("Наблюдение отменено.".into());
+            controller.render_install(&window);
+        }
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_clean(move |id| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some()
+            || controller.install_watch.is_some()
+            || window.get_section() != 14
+        {
+            return;
+        }
+        let index = id as usize;
+        if controller.install_cleaned.contains(&index) {
+            return;
+        }
+        let Some(review) = controller
+            .install_report
+            .as_ref()
+            .and_then(|report| install::prepare(report, index))
+        else {
+            return;
+        };
+        controller.launch(
+            &window,
+            "Повторно проверяем выбранный объект…",
+            move |stop, _| {
+                Event::InstallApplied(
+                    install::clean(review, stop),
+                    install::backups(),
+                    Some(index),
+                )
+            },
+        );
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_install_restore(move |id| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some()
+            || controller.install_watch.is_some()
+            || window.get_section() != 14
+        {
+            return;
+        }
+        let Some(backup) = controller.install_backups.get(id as usize).cloned() else {
+            return;
+        };
+        controller.launch(
+            &window,
+            "Восстанавливаем параметр реестра…",
+            move |_, _| Event::InstallApplied(install::restore(&backup), install::backups(), None),
+        );
+        window.set_cancelable(false);
+    });
+}
+
 fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
     let app = shared.clone();
     let weak = window.as_weak();
@@ -1264,6 +1412,46 @@ impl Controller {
         self.editor_entries.clear();
         window.set_editor_selected(-1);
         window.set_editor_entries(ModelRc::default());
+    }
+
+    #[cfg(windows)]
+    fn render_install(&self, window: &AppWindow) {
+        window.set_install_selected(-1);
+        let rows = self
+            .install_report
+            .as_ref()
+            .into_iter()
+            .flat_map(|report| &report.changes)
+            .enumerate()
+            .map(|(id, change)| InstallRow {
+                id: id as i32,
+                label: change.label().into(),
+                can_clean: change.can_clean() && !self.install_cleaned.contains(&id),
+            });
+        window.set_install_changes(model(rows));
+    }
+
+    #[cfg(windows)]
+    fn show_install_backups(
+        &mut self,
+        window: &AppWindow,
+        backups: Result<Vec<PathBuf>, String>,
+        status: &mut String,
+    ) {
+        self.install_backups = match backups {
+            Ok(backups) => backups,
+            Err(error) => {
+                status.push_str(&format!(" Не удалось загрузить копии. {error}"));
+                Vec::new()
+            }
+        };
+        window.set_install_backups(model(self.install_backups.iter().map(|path| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .as_ref()
+                .into()
+        })));
     }
 
     fn apply_registry(&mut self, window: &AppWindow, backup_index: i32) {
@@ -1802,6 +1990,82 @@ impl Controller {
                             .map(|backup| backup.label.as_str().into()),
                     ));
                     window.set_editor_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::InstallStarted(result)) => {
+                    let cancelled = job.stop.load(Ordering::Relaxed);
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(watch) if !cancelled => {
+                            self.install_watch = Some(Arc::new(watch));
+                            window.set_install_watching(true);
+                            "Исходный снимок готов. Запустите установщик. По завершении нажмите «Завершить и сравнить».".to_owned()
+                        }
+                        Ok(_) => "Исходная проверка остановлена.".into(),
+                        Err(error) => error,
+                    };
+                    window.set_install_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::InstallFinished(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(report) => {
+                            self.install_watch = None;
+                            window.set_install_watching(false);
+                            let status = report.status();
+                            self.install_report = Some(report);
+                            self.install_cleaned.clear();
+                            self.render_install(window);
+                            status
+                        }
+                        Err(error) => error,
+                    };
+                    window.set_install_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::InstallLoaded(result, backups)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let mut status = match result {
+                        Ok(report) => {
+                            let status = report.as_ref().map_or_else(
+                                || "Сохранённых отчётов пока нет.".into(),
+                                install::Report::status,
+                            );
+                            self.install_report = report;
+                            self.render_install(window);
+                            status
+                        }
+                        Err(error) => error,
+                    };
+                    self.show_install_backups(window, backups, &mut status);
+                    window.set_install_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::InstallApplied(result, backups, index)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    if result.is_ok()
+                        && let Some(index) = index
+                    {
+                        self.install_cleaned.insert(index);
+                    }
+                    let mut status = result.unwrap_or_else(|error| error);
+                    self.show_install_backups(window, backups, &mut status);
+                    self.render_install(window);
+                    self.refresh_journal(window);
+                    window.set_install_status(status.as_str().into());
                     window.set_status(status.into());
                     return;
                 }

@@ -84,6 +84,11 @@ pub fn clean(
 pub struct PersonalFile(Candidate, bool);
 
 impl PersonalFile {
+    #[cfg(windows)]
+    pub(crate) fn stamp(&self) -> scan::FileStamp {
+        self.0.stamp()
+    }
+
     pub fn is_personal(&self) -> bool {
         self.1
     }
