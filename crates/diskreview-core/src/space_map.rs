@@ -74,11 +74,11 @@ impl Tree {
 
 pub fn read(root: &Path, stop: &AtomicBool, mut progress: impl FnMut(usize)) -> io::Result<Tree> {
     let profile = directories::BaseDirs::new()
-        .ok_or_else(|| io::Error::other("Профиль пользователя недоступен."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Профиль пользователя недоступен.")))?;
     if !within_profile(profile.home_dir(), root) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Карта места ограничена папками текущего пользователя.",
-        ));
+        )));
     }
     read_tree(root, stop, progress)
 }
@@ -93,7 +93,9 @@ fn within_profile(profile: &Path, root: &Path) -> bool {
 fn read_tree(root: &Path, stop: &AtomicBool, mut progress: impl FnMut(usize)) -> io::Result<Tree> {
     platform::checked_directory(root)?;
     if !platform::owned(root, &fs::symlink_metadata(root)?) {
-        return Err(io::Error::other("Папка принадлежит другому пользователю."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Папка принадлежит другому пользователю.",
+        )));
     }
     let volume = platform::directory_identity(root)?.volume;
     let mut tree = Tree {
@@ -161,7 +163,7 @@ impl<F: FnMut(usize)> Walk<'_, F> {
             .and_then(|()| platform::directory_identity(path))
             .and_then(|id| {
                 if id.volume != self.volume {
-                    return Err(io::Error::other("Другой том"));
+                    return Err(io::Error::other(crate::i18n::text("Другой том")));
                 }
                 fs::read_dir(path)
             });
@@ -222,14 +224,16 @@ impl<F: FnMut(usize)> Walk<'_, F> {
             ids.push(id);
             total = total.saturating_add(self.tree.nodes[id].bytes);
         }
-        ids.sort_unstable_by(|&left, &right| {
-            let left = &self.tree.nodes[left];
-            let right = &self.tree.nodes[right];
-            right
-                .bytes
-                .cmp(&left.bytes)
-                .then_with(|| left.path.cmp(&right.path))
-        });
+        if !self.stop.load(Relaxed) {
+            ids.sort_unstable_by(|&left, &right| {
+                let left = &self.tree.nodes[left];
+                let right = &self.tree.nodes[right];
+                right
+                    .bytes
+                    .cmp(&left.bytes)
+                    .then_with(|| left.path.cmp(&right.path))
+            });
+        }
         let node = &mut self.tree.nodes[parent];
         node.children = ids;
         node.bytes = total;
@@ -363,6 +367,23 @@ pub fn review(tree: &Tree, id: usize, stop: &AtomicBool) -> Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_during_large_directory_returns_partial_tree() {
+        let root = crate::platform::test_tempdir();
+        for i in 0..512 {
+            std::fs::write(root.path().join(i.to_string()), [0]).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let tree = read_tree(root.path(), &stop, |count| {
+            if count >= 256 {
+                stop.store(true, Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(tree.stopped);
+        assert_eq!(tree.entries, 256);
+    }
 
     #[test]
     fn folder_sizes_include_descendants_and_stop_is_honored() {

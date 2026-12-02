@@ -14,12 +14,13 @@ pub struct CustomRule {
 
 impl CustomRule {
     pub fn new(folder: PathBuf, masks: &str) -> io::Result<Self> {
-        let base = BaseDirs::new().ok_or_else(|| io::Error::other("Профиль недоступен."))?;
+        let base = BaseDirs::new()
+            .ok_or_else(|| io::Error::other(crate::i18n::text("Профиль недоступен.")))?;
         let home = base.home_dir();
         if !platform::contains(home, &folder) || scan::same_location(home, &folder) {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Выберите подпапку внутри домашнего профиля.",
-            ));
+            )));
         }
         let mut protected = platform::personal_directories();
         for name in [
@@ -36,19 +37,21 @@ impl CustomRule {
             protected.push(state.join("DiskReview"));
         }
         if protected.iter().any(|path| overlap(path, &folder)) {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Папка пересекается с защищёнными данными.",
-            ));
+            )));
         }
         platform::checked_directory(&folder)?;
         if !platform::owned(&folder, &std::fs::symlink_metadata(&folder)?) {
-            return Err(io::Error::other("Папка принадлежит другому пользователю."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Папка принадлежит другому пользователю.",
+            )));
         }
         let masks: Vec<_> = masks.split(';').map(str::trim).collect();
         if masks.len() > 12 || !masks.iter().all(|mask| valid_mask(mask)) {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Введите до 12 конкретных масок имён через «;», например *.log;report-??.tmp.",
-            ));
+            )));
         }
         Ok(Self {
             folder,

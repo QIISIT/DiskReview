@@ -33,7 +33,7 @@ impl Application {
     pub fn activity_text(&self) -> String {
         self.activity
             .map(|date| date_text(date.date()))
-            .unwrap_or_else(|| "Нет данных".into())
+            .unwrap_or_else(|| crate::i18n::text("Нет данных").into())
     }
 
     pub fn rarely_used(&self, now: OffsetDateTime) -> bool {
@@ -71,10 +71,10 @@ pub fn read(stop: &AtomicBool, mut progress: impl FnMut(&str)) -> Inventory {
     #[cfg(target_os = "windows")]
     use windows as platform;
     let mut data = Inventory::default();
-    progress("Читаем сведения о приложениях…");
+    progress(crate::i18n::text("Читаем сведения о приложениях…"));
     platform::apps(stop, &mut data);
     if !stop.load(std::sync::atomic::Ordering::Relaxed) {
-        progress("Ищем доступные резервные копии…");
+        progress(crate::i18n::text("Ищем доступные резервные копии…"));
         platform::backups(stop, &mut data);
     }
     data.apps
@@ -90,14 +90,16 @@ pub fn open_location(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let mut command = std::process::Command::new(crate::maintenance::windows::explorer()?);
     if !path.is_absolute() {
-        return Err(std::io::Error::other("расположение недоступно"));
+        return Err(std::io::Error::other(crate::i18n::text(
+            "расположение недоступно",
+        )));
     }
     let directory = if path.is_dir() {
         path
     } else {
         path.parent()
             .filter(|parent| parent.is_dir())
-            .ok_or_else(|| std::io::Error::other("расположение недоступно"))?
+            .ok_or_else(|| std::io::Error::other(crate::i18n::text("расположение недоступно")))?
     };
     command.arg(directory).spawn()?;
     Ok(())

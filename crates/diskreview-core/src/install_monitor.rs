@@ -49,9 +49,9 @@ enum Kind {
 impl Kind {
     fn label(self) -> &'static str {
         match self {
-            Self::Added => "Добавлено",
-            Self::Changed => "Изменено",
-            Self::Removed => "Удалено",
+            Self::Added => crate::i18n::text("Добавлено"),
+            Self::Changed => crate::i18n::text("Изменено"),
+            Self::Removed => crate::i18n::text("Удалено"),
         }
     }
 }
@@ -116,7 +116,7 @@ pub struct Report {
 
 impl Report {
     pub fn status(&self) -> String {
-        format!(
+        localized_format!(
             "Изменений: {}. Пропущено специальных записей: {}.",
             self.changes.len(),
             self.skipped
@@ -137,9 +137,9 @@ pub fn start(
             .transpose()?
             .map(|path| path.label());
         if folder.is_none() && registry.is_none() {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Укажите папку, ветку реестра или оба пути.",
-            ));
+            )));
         }
         let files = read_files(folder.as_deref(), stop)?;
         let keys = read_registry(registry.as_deref(), stop)?;
@@ -254,7 +254,9 @@ pub fn finish(watch: &Watch, stop: &AtomicBool) -> Result<Report, String> {
             }
         }
         if stop.load(Relaxed) {
-            return Err(io::Error::other("Сравнение установки остановлено."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Сравнение установки остановлено.",
+            )));
         }
         let report = Report {
             version: 1,
@@ -317,7 +319,8 @@ fn compare_values(
 }
 
 fn validate_folder(root: &Path) -> io::Result<()> {
-    let base = BaseDirs::new().ok_or_else(|| io::Error::other("Профиль Windows недоступен."))?;
+    let base = BaseDirs::new()
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Профиль Windows недоступен.")))?;
     let home = base.home_dir();
     let profile_app = base.data_local_dir().join("DiskReview");
     if !platform::valid_path(root)
@@ -326,13 +329,13 @@ fn validate_folder(root: &Path) -> io::Result<()> {
         || platform::contains(&profile_app, root)
         || platform::contains(root, &profile_app)
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Укажите отдельную папку внутри профиля Windows.",
-        ));
+        )));
     }
     let parent = root
         .parent()
-        .ok_or_else(|| io::Error::other("Нет родительской папки."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Нет родительской папки.")))?;
     platform::checked_directory(parent)
 }
 
@@ -360,7 +363,9 @@ fn read_files(root: Option<&Path>, stop: &AtomicBool) -> io::Result<Files> {
     result.root = Some(root_id);
     while let Some((directory, depth)) = pending.pop() {
         if stop.load(Relaxed) {
-            return Err(io::Error::other("Чтение папки остановлено."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Чтение папки остановлено.",
+            )));
         }
         if depth > MAX_DEPTH {
             return Err(too_large());
@@ -373,7 +378,9 @@ fn read_files(root: Option<&Path>, stop: &AtomicBool) -> io::Result<Files> {
         result.directories.insert(directory.clone());
         for entry in fs::read_dir(&directory)? {
             if stop.load(Relaxed) {
-                return Err(io::Error::other("Чтение папки остановлено."));
+                return Err(io::Error::other(crate::i18n::text(
+                    "Чтение папки остановлено.",
+                )));
             }
             seen += 1;
             if seen > MAX_ENTRIES {
@@ -417,7 +424,9 @@ fn read_registry(branch: Option<&str>, stop: &AtomicBool) -> io::Result<Option<S
 }
 
 fn too_large() -> io::Error {
-    io::Error::other("Папка слишком велика для полного наблюдения. Выберите меньшую папку.")
+    io::Error::other(crate::i18n::text(
+        "Папка слишком велика для полного наблюдения. Выберите меньшую папку.",
+    ))
 }
 
 fn report_directory() -> io::Result<PathBuf> {
@@ -432,7 +441,9 @@ pub fn latest() -> Result<Option<Report>, String> {
         };
         let report: Report = registry_values::read(path, MAX_REPORT)?;
         if report.version != 1 {
-            return Err(io::Error::other("Нераспознанный отчёт установки."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Нераспознанный отчёт установки.",
+            )));
         }
         Ok(Some(report))
     };
@@ -476,22 +487,27 @@ pub fn prepare(report: &Report, index: usize) -> Option<Review> {
 
 pub fn clean(review: Review, stop: &AtomicBool) -> Result<String, String> {
     if stop.load(Relaxed) {
-        return Err("Операция остановлена.".into());
+        return Err(crate::i18n::text("Операция остановлена.").into());
     }
     match review.change.target {
         Target::File(path, Some(expected)) => {
-            let folder = review.folder.ok_or("Папка наблюдения недоступна.")?;
+            let folder = review
+                .folder
+                .ok_or(crate::i18n::text("Папка наблюдения недоступна."))?;
             validate_folder(&folder).map_err(|error| error.to_string())?;
             if !platform::contains(&folder, &path) || scan::same_location(&folder, &path) {
-                return Err("Файл вне папки наблюдения.".into());
+                return Err(crate::i18n::text("Файл вне папки наблюдения.").into());
             }
             let file =
                 operations::prepare_personal_file(&path).map_err(|error| error.to_string())?;
             if file.stamp() != expected {
-                return Err("Файл изменился со времени наблюдения.".into());
+                return Err(crate::i18n::text("Файл изменился со времени наблюдения.").into());
             }
             let batch = operations::trash_personal_file(&file, stop)?;
-            let item = batch.items.first().ok_or("Перенос остановлен.")?;
+            let item = batch
+                .items
+                .first()
+                .ok_or(crate::i18n::text("Перенос остановлен."))?;
             if item.outcome != operations::Outcome::Moved {
                 return Err(item.message.clone());
             }
@@ -502,14 +518,21 @@ pub fn clean(review: Review, stop: &AtomicBool) -> Result<String, String> {
             before: None,
             after: Some(value),
         } => {
-            let scope = review.registry.ok_or("Ветка наблюдения недоступна.")?;
+            let scope = review
+                .registry
+                .ok_or(crate::i18n::text("Ветка наблюдения недоступна."))?;
             if !registry_contains(&scope, &path) {
-                return Err("Значение вне ветки наблюдения.".into());
+                return Err(crate::i18n::text("Значение вне ветки наблюдения.").into());
             }
             remove_value(&path, &value).map_err(|error| error.to_string())?;
-            Ok("Значение сохранено в копии и удалено. Копию можно восстановить.".into())
+            Ok(
+                crate::i18n::text(
+                    "Значение сохранено в копии и удалено. Копию можно восстановить.",
+                )
+                .into(),
+            )
         }
-        _ => Err("Этот объект доступен для просмотра.".into()),
+        _ => Err(crate::i18n::text("Этот объект доступен для просмотра.").into()),
     }
 }
 
@@ -543,9 +566,9 @@ fn remove_value(path: &str, expected: &Value) -> io::Result<()> {
         let key = registry_editor::transaction_key(&tx, &parsed)?;
         let current = Value::from_raw(expected.name.clone(), key.get_raw_value(&expected.name)?);
         if current != *expected {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Параметр изменился со времени наблюдения.",
-            ));
+            )));
         }
         registry_values::save(
             &backup_directory()?,
@@ -577,7 +600,9 @@ pub fn restore(backup: &Path) -> Result<String, String> {
             .iter()
             .any(|file| scan::same_location(file, backup))
         {
-            return Err(io::Error::other("Выберите копию из списка."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Выберите копию из списка.",
+            )));
         }
         let backup: Backup = registry_values::read(backup, MAX_REPORT)?;
         let path = RegistryPath::parse(&backup.path)?;
@@ -586,7 +611,11 @@ pub fn restore(backup: &Path) -> Result<String, String> {
             let key = registry_editor::transaction_key(&tx, &path)?;
             match key.get_raw_value(&backup.value.name) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Ok(_) => return Err(io::Error::other("Параметр уже существует.")),
+                Ok(_) => {
+                    return Err(io::Error::other(crate::i18n::text(
+                        "Параметр уже существует.",
+                    )));
+                }
                 Err(error) => return Err(error),
             }
             backup.value.write(&key)?;
@@ -594,7 +623,7 @@ pub fn restore(backup: &Path) -> Result<String, String> {
         tx.commit()
     };
     run()
-        .map(|()| "Параметр реестра восстановлен.".into())
+        .map(|()| crate::i18n::text("Параметр реестра восстановлен.").into())
         .map_err(|error| error.to_string())
 }
 

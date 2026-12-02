@@ -59,9 +59,9 @@ pub fn apps(stop: &AtomicBool, result: &mut Inventory) {
                 result.apps.push(Application {
                     name: locale.into(),
                     detail: if activity.is_some() {
-                        "Отметка в истории рабочего стола. Может относиться к открытию документа."
+                        crate::i18n::text("Отметка в истории рабочего стола. Может относиться к открытию документа.")
                     } else {
-                        "Для приложения нет отметки в доступной истории рабочего стола."
+                        crate::i18n::text("Для приложения нет отметки в доступной истории рабочего стола.")
                     }
                     .into(),
                     activity,
@@ -138,12 +138,19 @@ fn read_history(data: &Path, now: OffsetDateTime, notes: &mut Vec<String>) -> Hi
             Ok(body) => body,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => {
-                notes.push(format!("Не удалось прочитать {name}. {error}"));
+                notes.push(localized_format!(
+                    "Не удалось прочитать {name}. {error}",
+                    name = name,
+                    error = error
+                ));
                 continue;
             }
         };
         let Ok(doc) = roxmltree::Document::parse(&body) else {
-            notes.push(format!("Формат {name} не распознан."));
+            notes.push(localized_format!(
+                "Формат {name} не распознан.",
+                name = name
+            ));
             continue;
         };
         let mut record = |prefix: &str, value: &str, date: Option<&str>| {
@@ -263,9 +270,9 @@ pub fn backups(stop: &AtomicBool, result: &mut Inventory) {
                         name: name.into(),
                         kind,
                         path: Some(path),
-                        detail: format!(
+                        detail: localized_format!(
                             "Управление снимком доступно в {kind}. Объём освобождения не рассчитан."
-                        ),
+                        , kind = kind),
                     });
                 }
             }
@@ -296,7 +303,7 @@ fn read_limited(path: &Path, limit: usize) -> io::Result<String> {
         .take(limit as u64 + 1)
         .read_to_string(&mut data)?;
     if data.len() > limit {
-        return Err(io::Error::other("слишком большой файл"));
+        return Err(io::Error::other(crate::i18n::text("слишком большой файл")));
     }
     Ok(data)
 }

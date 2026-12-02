@@ -120,7 +120,7 @@ pub struct SavedSnapshot {
 pub fn capture(branches: &str, stop: &AtomicBool) -> Result<SavedSnapshot, String> {
     let capture = scan_live(branches, stop).map_err(|error| error.to_string())?;
     if stop.load(Relaxed) {
-        return Err("Чтение реестра остановлено.".into());
+        return Err(crate::i18n::text("Чтение реестра остановлено.").into());
     }
     let directory = directory().map_err(|error| error.to_string())?;
     let path = registry_values::save(&directory, &capture, MAX_SNAPSHOT)
@@ -140,7 +140,7 @@ fn description(path: PathBuf, snapshot: &Snapshot) -> SavedSnapshot {
     let date = OffsetDateTime::from(time);
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let roots = snapshot.roots.first().map_or("", String::as_str);
-    let label = format!(
+    let label = localized_format!(
         "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC · {roots} · {} разд. · {name}",
         date.year(),
         u8::from(date.month()),
@@ -148,7 +148,9 @@ fn description(path: PathBuf, snapshot: &Snapshot) -> SavedSnapshot {
         date.hour(),
         date.minute(),
         date.second(),
-        snapshot.keys.len()
+        snapshot.keys.len(),
+        roots = roots,
+        name = name
     );
     SavedSnapshot { path, label }
 }
@@ -173,7 +175,9 @@ fn load(path: &Path) -> io::Result<Snapshot> {
         || snapshot.keys.is_empty()
         || snapshot.keys.len() > MAX_KEYS
     {
-        return Err(io::Error::other("Нераспознанный снимок реестра."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Нераспознанный снимок реестра.",
+        )));
     }
     snapshot.sort();
     Ok(snapshot)
@@ -205,8 +209,9 @@ pub(crate) fn scan_live(branches: &str, stop: &AtomicBool) -> io::Result<Snapsho
         .map(|line| RegistryPath::parse(line).map(|path| path.label()))
         .collect::<io::Result<_>>()?;
     if roots.is_empty() || roots.len() > MAX_ROOTS {
-        return Err(io::Error::other(format!(
-            "Укажите от 1 до {MAX_ROOTS} разделов."
+        return Err(io::Error::other(localized_format!(
+            "Укажите от 1 до {MAX_ROOTS} разделов.",
+            MAX_ROOTS = MAX_ROOTS
         )));
     }
     roots.sort_by_key(|path| path.len());
@@ -228,7 +233,9 @@ pub(crate) fn scan_live(branches: &str, stop: &AtomicBool) -> io::Result<Snapsho
         let mut pending = vec![(root.clone(), RegistryPath::parse(root)?.open()?)];
         while let Some((path, key)) = pending.pop() {
             if stop.load(Relaxed) {
-                return Err(io::Error::other("Чтение реестра остановлено."));
+                return Err(io::Error::other(crate::i18n::text(
+                    "Чтение реестра остановлено.",
+                )));
             }
             let info = key.query_info()?;
             let expected_values = info.values as usize;
@@ -270,8 +277,9 @@ pub(crate) fn scan_live(branches: &str, stop: &AtomicBool) -> io::Result<Snapsho
                 || info.values != after.values
                 || info.sub_keys != after.sub_keys
             {
-                return Err(io::Error::other(format!(
-                    "Раздел изменился во время чтения: {path}"
+                return Err(io::Error::other(localized_format!(
+                    "Раздел изменился во время чтения: {path}",
+                    path = path
                 )));
             }
             snapshot.keys.push(Key { path, values });
@@ -282,7 +290,9 @@ pub(crate) fn scan_live(branches: &str, stop: &AtomicBool) -> io::Result<Snapsho
 }
 
 fn limit() -> io::Error {
-    io::Error::other("Раздел слишком велик для полного снимка. Выберите меньшие разделы.")
+    io::Error::other(crate::i18n::text(
+        "Раздел слишком велик для полного снимка. Выберите меньшие разделы.",
+    ))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -400,7 +410,7 @@ fn merge<T>(
 
 pub(crate) fn value_name(name: &str) -> String {
     if name.is_empty() {
-        "(По умолчанию)".into()
+        crate::i18n::text("(По умолчанию)").into()
     } else {
         format!("{name:?}")
     }
@@ -439,7 +449,7 @@ pub(crate) fn describe(value: &Value) -> String {
             let kind = if other == 3 {
                 "REG_BINARY".into()
             } else {
-                format!("Тип {other}")
+                localized_format!("Тип {other}", other = other)
             };
             let mut bytes = String::new();
             for byte in value.bytes.iter().take(64) {
@@ -448,7 +458,10 @@ pub(crate) fn describe(value: &Value) -> String {
             if value.bytes.len() > 64 {
                 bytes.push_str("… ");
             }
-            (kind, format!("{}({} Б)", bytes, value.bytes.len()))
+            (
+                kind,
+                localized_format!("{}({} Б)", bytes, value.bytes.len()),
+            )
         }
     };
     format!("{kind} {data}")
@@ -461,13 +474,15 @@ fn export(
     let run = || -> io::Result<()> {
         let parent = path
             .parent()
-            .ok_or_else(|| io::Error::other("Укажите путь к новому файлу."))?;
+            .ok_or_else(|| io::Error::other(crate::i18n::text("Укажите путь к новому файлу.")))?;
         if path
             .file_name()
             .and_then(|name| name.to_str())
             .is_none_or(|name| name.contains(':'))
         {
-            return Err(io::Error::other("Недопустимое имя файла."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Недопустимое имя файла.",
+            )));
         }
         platform::checked_directory(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
@@ -491,11 +506,11 @@ pub fn export_difference(difference: &Difference, path: &Path) -> Result<(), Str
         let mut writer = io::BufWriter::new(file);
         writeln!(
             writer,
-            "Было: {}\nСтало: {}\n",
-            difference.older, difference.newer
+            "{}",
+            localized_format!("Было: {}\nСтало: {}\n", difference.older, difference.newer)
         )?;
         if difference.lines.is_empty() {
-            writeln!(writer, "Изменений нет.")?;
+            writeln!(writer, "{}", crate::i18n::text("Изменений нет."))?;
         }
         for line in difference.lines() {
             writeln!(writer, "{line}")?;

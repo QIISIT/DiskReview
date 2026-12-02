@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { ComboBox, LineEdit, ListView, TextEdit } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
@@ -15,22 +16,22 @@ export component RegistrySnapshots inherits VerticalLayout {
 
     spacing: 8px;
     HorizontalLayout {
-        Action { label: "К реестру"; enabled: !root.busy; clicked => { root.back(); } }
+        Action { label: Locale.text("К реестру"); enabled: !root.busy; clicked => { root.back(); } }
         Rectangle { horizontal-stretch: 1; }
         Action {
-            label: "Сделать снимок";
+            label: Locale.text("Сделать снимок");
             enabled: !root.busy && branches.text != "";
             clicked => { root.capture(branches.text); }
         }
     }
-    Text { text: "Введите по одному полному пути раздела на строку."; color: Colors.mute; }
+    Text { text: Locale.text("Введите по одному полному пути раздела на строку."); color: Colors.mute; }
     branches := TextEdit {
         height: 76px;
         enabled: !root.busy;
         text: "HKCU\\Software\\DiskReview";
     }
     Text {
-        text: "Снимки могут содержать конфиденциальные данные. Экспортируйте их в папку, которой доверяете.";
+        text: Locale.text("Снимки могут содержать конфиденциальные данные. Экспортируйте их в папку, которой доверяете.");
         color: Colors.mute; wrap: word-wrap;
     }
     HorizontalLayout {
@@ -44,7 +45,7 @@ export component RegistrySnapshots inherits VerticalLayout {
             selected => { root.clear-diff(); }
         }
         Action {
-            label: "Сравнить старый → новый";
+            label: Locale.text("Сравнить старый → новый");
             enabled: !root.busy && older.current-index >= 0 && newer.current-index >= 0 &&
                 older.current-index != newer.current-index;
             clicked => { root.compare(older.current-index, newer.current-index); }
@@ -60,17 +61,17 @@ export component RegistrySnapshots inherits VerticalLayout {
     HorizontalLayout {
         spacing: 6px;
         destination := LineEdit {
-            placeholder-text: "Абсолютный путь к новому файлу";
+            placeholder-text: Locale.text("Абсолютный путь к новому файлу");
             enabled: !root.busy;
             horizontal-stretch: 1;
         }
         Action {
-            label: "Экспорт нового снимка";
+            label: Locale.text("Экспорт нового снимка");
             enabled: !root.busy && newer.current-index >= 0 && destination.text != "";
             clicked => { root.export-file(newer.current-index, destination.text); }
         }
         Action {
-            label: "Экспорт сравнения";
+            label: Locale.text("Экспорт сравнения");
             enabled: !root.busy && root.has-diff && destination.text != "";
             clicked => { root.export-file(-1, destination.text); }
         }

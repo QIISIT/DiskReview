@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { ListView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
@@ -17,8 +18,8 @@ export component LeftoverReview inherits VerticalLayout {
     spacing: 10px;
     Text { text: root.name; color: Colors.ink; font-size: 19px; font-weight: 700; wrap: word-wrap; }
     Text {
-        text: root.entries.length > 0 ? "Эти расположения сохранились после удаления. Они могут содержать настройки и данные приложения." :
-              "В проверенных расположениях остатки не найдены.";
+        text: root.entries.length > 0 ? Locale.text("Эти расположения сохранились после удаления. Они могут содержать настройки и данные приложения.") :
+              Locale.text("В проверенных расположениях остатки не найдены.");
         color: Colors.mute; wrap: word-wrap;
     }
     if root.notes != "" : Text { text: root.notes; color: Colors.mute; wrap: word-wrap; }
@@ -31,18 +32,18 @@ export component LeftoverReview inherits VerticalLayout {
                 spacing: 10px; padding: 8px;
                 VerticalLayout {
                     horizontal-stretch: 1;
-                    Text { text: item.is-folder ? "Папка" : "Реестр"; color: Colors.ink; font-weight: 700; }
+                    Text { text: item.is-folder ? Locale.text("Папка") : Locale.text("Реестр"); color: Colors.ink; font-weight: 700; }
                     Text { text: item.location; color: Colors.mute; wrap: char-wrap; }
                 }
                 if item.is-folder : Action {
-                    label: "Открыть папку";
+                    label: Locale.text("Открыть папку");
                     clicked => { root.open(item.id); }
                 }
             }
         }
     }
     HorizontalLayout {
-        Action { label: "К приложениям"; clicked => { root.back(); } }
+        Action { label: Locale.text("К приложениям"); clicked => { root.back(); } }
         Rectangle { horizontal-stretch: 1; }
     }
 }

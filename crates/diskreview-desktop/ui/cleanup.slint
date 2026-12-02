@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { CheckBox, ComboBox, ListView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 import { ConfirmAction } from "system-views.slint";
@@ -6,6 +7,7 @@ export struct CleanupCategoryRow {
     id: int,
     name: string,
     summary: string,
+    risk: int,
     chosen: bool,
 }
 
@@ -14,6 +16,15 @@ export struct RegistryRow {
     name: string,
     path: string,
     chosen: bool,
+}
+
+component RiskBadge inherits Rectangle {
+    in property <int> risk;
+    width: label.preferred-width + 14px; height: 23px; border-radius: 5px;
+    border-width: 1px; border-color: risk == 0 ? Colors.accent-ink : risk == 1 ? Colors.line : Colors.protected;
+    background: Colors.panel;
+    label := Text { text: root.risk == 0 ? Locale.text("Безопасно") : root.risk == 1 ? Locale.text("Проверить") : Locale.text("Расширенный");
+        font-size: 12px; color: Colors.ink; horizontal-alignment: center; vertical-alignment: center; }
 }
 
 export component CleanupCategories inherits ListView {
@@ -28,7 +39,7 @@ export component CleanupCategories inherits ListView {
             padding-left: 10px; padding-right: 10px; spacing: 9px;
             CheckBox {
                 width: 28px; checked: item.chosen; enabled: !root.busy;
-                accessible-label: "Выбрать " + item.name;
+                accessible-label: Locale.text("Выбрать ") + item.name;
                 toggled => { root.choose(item.id, self.checked); }
             }
             VerticalLayout {
@@ -36,9 +47,10 @@ export component CleanupCategories inherits ListView {
                 Text { text: item.name; color: Colors.ink; font-weight: 650; overflow: elide; }
                 Text { text: item.summary; color: Colors.mute; font-size: 12px; overflow: elide; }
             }
+            VerticalLayout { alignment: center; RiskBadge { risk: item.risk; } }
             VerticalLayout {
                 alignment: center;
-                Action { label: "Файлы"; enabled: !root.busy; clicked => { root.files(item.id); } }
+                Action { label: Locale.text("Файлы"); enabled: !root.busy; clicked => { root.files(item.id); } }
             }
         }
     }
@@ -62,25 +74,27 @@ export component RegistryCleanup inherits VerticalLayout {
     spacing: 10px;
     HorizontalLayout {
         spacing: 8px;
-        Action { label: "К файлам"; enabled: !root.busy; clicked => { root.back(); } }
-        Action { label: "Проверить записи"; enabled: !root.busy && root.confirmation == 0; clicked => { root.scan(); } }
+        Action { label: Locale.text("К файлам"); enabled: !root.busy; clicked => { root.back(); } }
+        Action { label: Locale.text("Проверить записи"); enabled: !root.busy && root.confirmation == 0; clicked => { root.scan(); } }
         Rectangle { horizontal-stretch: 1; }
     }
     Text {
-        text: "Выберите категории, затем отметьте отдельные записи. Общие DLL компьютера (HKLM) требуют отдельного подтверждения UAC.";
+        text: Locale.text("Выберите категории, затем отметьте отдельные записи. Общие DLL компьютера (HKLM) требуют отдельного подтверждения UAC.");
         color: Colors.mute; wrap: word-wrap;
     }
     ListView {
         height: 86px;
-        for item in root.categories : CheckBox {
-            text: item.name; checked: item.chosen; enabled: !root.busy && root.confirmation == 0;
-            toggled => { root.filter(item.id, self.checked); }
+        for item in root.categories : HorizontalLayout { height: 32px; spacing: 8px;
+            CheckBox { text: item.name; checked: item.chosen; enabled: !root.busy && root.confirmation == 0;
+                toggled => { root.filter(item.id, self.checked); } }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; RiskBadge { risk: item.risk; } }
         }
     }
     if root.message != "" : Text { text: root.message; color: Colors.ink; wrap: word-wrap; }
     if root.backups.length > 0 : HorizontalLayout {
         spacing: 6px;
-        Text { text: "Резервная копия"; color: Colors.mute; vertical-alignment: center; }
+        Text { text: Locale.text("Резервная копия"); color: Colors.mute; vertical-alignment: center; }
         ComboBox {
             model: root.backups; current-index <=> root.backup-index;
             enabled: !root.busy && root.confirmation == 0;
@@ -94,7 +108,7 @@ export component RegistryCleanup inherits VerticalLayout {
                 padding-left: 10px; padding-right: 10px; spacing: 9px;
                 CheckBox {
                     width: 28px; checked: item.chosen; enabled: !root.busy && root.confirmation == 0;
-                    accessible-label: "Выбрать " + item.name;
+                    accessible-label: Locale.text("Выбрать ") + item.name;
                     toggled => { root.choose(item.id, self.checked); }
                 }
                 VerticalLayout {
@@ -108,20 +122,20 @@ export component RegistryCleanup inherits VerticalLayout {
     if root.confirmation == 0 : HorizontalLayout {
         spacing: 8px;
         Action {
-            label: "Восстановить копию…"; enabled: !root.busy && root.backup-index >= 0;
+            label: Locale.text("Восстановить копию…"); enabled: !root.busy && root.backup-index >= 0;
             clicked => { root.confirmation = 2; }
         }
         Rectangle { horizontal-stretch: 1; }
         Action {
-            label: "Удалить записи (" + root.chosen + ")…"; primary: true;
+            label: Locale.text("Удалить записи (") + root.chosen + ")…"; primary: true;
             enabled: !root.busy && root.chosen > 0; clicked => { root.confirmation = 1; }
         }
     }
     if root.confirmation != 0 : ConfirmAction {
-        heading: root.confirmation == 1 ? "Очистить выбранные записи реестра?" : "Восстановить выбранную копию?";
-        detail: root.confirmation == 1 ? "DiskReview повторно проверит выбранные записи и сохранит копию перед удалением." :
-            "Восстановление добавит значения, которые отсутствуют в реестре.";
-        confirm-label: root.confirmation == 1 ? "Удалить записи" : "Восстановить";
+        heading: root.confirmation == 1 ? Locale.text("Очистить выбранные записи реестра?") : Locale.text("Восстановить выбранную копию?");
+        detail: root.confirmation == 1 ? Locale.text("DiskReview повторно проверит выбранные записи и сохранит копию перед удалением.") :
+            Locale.text("Восстановление добавит значения, которые отсутствуют в реестре.");
+        confirm-label: root.confirmation == 1 ? Locale.text("Удалить записи") : Locale.text("Восстановить");
         enabled: !root.busy;
         confirmed => { let index = root.confirmation == 2 ? root.backup-index : -1; root.confirmation = 0; root.apply(index); }
         cancelled => { root.confirmation = 0; }

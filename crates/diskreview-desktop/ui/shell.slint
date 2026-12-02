@@ -1,4 +1,5 @@
 import { Navigation } from "navigation.slint";
+import { Locale } from "locale.slint";
 import { ComboBox } from "std-widgets.slint";
 
 export global Colors {
@@ -137,7 +138,7 @@ export component Sidebar inherits Rectangle {
                 colorize: Colors.accent;
             }
             Text {
-                text: "Обзор диска";
+                text: Locale.text("Обзор диска");
                 font-size: 19px; font-weight: 700;
                 color: Colors.ink; vertical-alignment: center;
                 overflow: elide;
@@ -208,7 +209,7 @@ export component Sidebar inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 background: Colors.accent;
             }
-            Text { text: "Локальный профиль"; vertical-alignment: center; font-size: 12px; color: Colors.mute; }
+            Text { text: Locale.text("Локальный профиль"); vertical-alignment: center; font-size: 12px; color: Colors.mute; }
         }
     }
 }
@@ -234,7 +235,7 @@ export component TopBar inherits Rectangle {
             height: 32px;
             width: 128px;
             y: (parent.height - self.height) / 2;
-            accessible-label: "Профиль ОС";
+            accessible-label: Locale.text("Профиль ОС");
             model: ["Windows", "Linux"];
             current-index <=> root.profile-index;
             enabled: root.profile-enabled;
@@ -250,13 +251,13 @@ export component TopBar inherits Rectangle {
                 padding: 3px; spacing: 3px;
                 Action {
                     height: 30px; width: 93px;
-                    label: "Светлая"; glyph: @image-url("icons/sun.svg");
+                    label: Locale.text("Светлая"); glyph: @image-url("icons/sun.svg");
                     active: root.light; tab-style: true;
                     clicked => { root.theme-requested(true); }
                 }
                 Action {
                     height: 30px; width: 93px;
-                    label: "Чёрная"; glyph: @image-url("icons/moon.svg");
+                    label: Locale.text("Чёрная"); glyph: @image-url("icons/moon.svg");
                     active: !root.light; tab-style: true;
                     clicked => { root.theme-requested(false); }
                 }

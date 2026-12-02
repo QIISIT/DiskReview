@@ -60,13 +60,13 @@ impl Category {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::AppPaths => "App Paths · Проверить",
-            Self::Uninstall => "Остатки удаления · Проверить",
-            Self::TypedPaths => "Пути файлов и папок · Безопасно",
-            Self::Mui => "Кэш MUI · Безопасно",
-            Self::SharedDlls => "Общие DLL · Расширенный",
-            Self::Associations => "Ассоциации и ProgID · Расширенный",
-            Self::Com => "COM и ActiveX · Расширенный",
+            Self::AppPaths => crate::i18n::text("App Paths · Проверить"),
+            Self::Uninstall => crate::i18n::text("Остатки удаления · Проверить"),
+            Self::TypedPaths => crate::i18n::text("Пути файлов и папок · Безопасно"),
+            Self::Mui => crate::i18n::text("Кэш MUI · Безопасно"),
+            Self::SharedDlls => crate::i18n::text("Общие DLL · Расширенный"),
+            Self::Associations => crate::i18n::text("Ассоциации и ProgID · Расширенный"),
+            Self::Com => crate::i18n::text("COM и ActiveX · Расширенный"),
         }
     }
 }
@@ -100,16 +100,16 @@ impl RegistryEntry {
     pub fn label(&self) -> String {
         if let Some(r) = &self.reference {
             let reason = if r.category == Category::Associations {
-                "ProgID отсутствует"
+                crate::i18n::text("ProgID отсутствует")
             } else {
-                "целевой путь отсутствует"
+                crate::i18n::text("целевой путь отсутствует")
             };
             return format!("{} · {} · {reason}", r.category.title(), self.name);
         }
         self.uninstall.as_ref().map_or_else(
-            || format!("App Paths · программа отсутствует · {}", self.name),
+            || localized_format!("App Paths · программа отсутствует · {}", self.name),
             |record| {
-                format!(
+                localized_format!(
                     "Запись удаления · папка и деинсталлятор отсутствуют · {}",
                     record.title
                 )
@@ -135,29 +135,34 @@ pub struct RegistryRestore {
 #[path = "registry_cleanup/windows.rs"]
 pub(crate) mod windows;
 #[cfg(target_os = "windows")]
-pub use windows::{backups, clean, machine_action, restore, scan};
+pub use windows::{backups, clean, machine_action, restore, scan, scan_with_stop};
 
 #[cfg(target_os = "linux")]
 const UNSUPPORTED: &str = "Очистка реестра доступна в Windows.";
 
 #[cfg(target_os = "linux")]
 pub fn scan() -> Result<Vec<RegistryEntry>, String> {
-    Err(UNSUPPORTED.into())
+    Err(crate::i18n::text(UNSUPPORTED).into())
+}
+
+#[cfg(target_os = "linux")]
+pub fn scan_with_stop(_: &std::sync::atomic::AtomicBool) -> Result<Vec<RegistryEntry>, String> {
+    scan()
 }
 
 #[cfg(target_os = "linux")]
 pub fn clean(_: &[RegistryEntry]) -> Result<RegistryCleanup, String> {
-    Err(UNSUPPORTED.into())
+    Err(crate::i18n::text(UNSUPPORTED).into())
 }
 
 #[cfg(target_os = "linux")]
 pub fn restore(_: &Path) -> Result<RegistryRestore, String> {
-    Err(UNSUPPORTED.into())
+    Err(crate::i18n::text(UNSUPPORTED).into())
 }
 
 #[cfg(target_os = "linux")]
 pub fn backups() -> Result<Vec<PathBuf>, String> {
-    Err(UNSUPPORTED.into())
+    Err(crate::i18n::text(UNSUPPORTED).into())
 }
 
 pub fn latest_backup() -> Result<Option<PathBuf>, String> {
@@ -169,6 +174,6 @@ pub fn list_backups() -> Result<Vec<PathBuf>, String> {
 }
 
 pub fn restore_latest() -> Result<RegistryRestore, String> {
-    let path = latest_backup()?.ok_or("Резервных копий реестра пока нет.")?;
+    let path = latest_backup()?.ok_or(crate::i18n::text("Резервных копий реестра пока нет."))?;
     restore(&path)
 }

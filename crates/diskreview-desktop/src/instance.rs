@@ -166,7 +166,10 @@ fn focus_existing() {
         FindWindowW, FlashWindow, SW_RESTORE, SetForegroundWindow, ShowWindow,
     };
 
-    let title: Vec<u16> = OsStr::new("Обзор диска").encode_wide().chain([0]).collect();
+    let title: Vec<u16> = OsStr::new(diskreview_core::i18n::text("Обзор диска"))
+        .encode_wide()
+        .chain([0])
+        .collect();
     let window = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
     if window.is_null() {
         return;

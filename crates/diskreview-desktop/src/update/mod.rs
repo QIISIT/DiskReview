@@ -109,9 +109,16 @@ pub fn check(target: Option<&Target>) -> Result<Option<Release>, String> {
             "https://api.github.com/repos/{REPOSITORY}/releases/latest"
         ))
         .output()
-        .map_err(|error| format!("Не удалось связаться с GitHub. {error}"))?;
+        .map_err(|error| {
+            diskreview_core::localized_format!(
+                "Не удалось связаться с GitHub. {error}",
+                error = error
+            )
+        })?;
     if !out.status.success() {
-        return Err("GitHub недоступен. Повторите проверку позже.".into());
+        return Err(
+            diskreview_core::i18n::text("GitHub недоступен. Повторите проверку позже.").into(),
+        );
     }
     let current = Version::parse(CURRENT).expect("package version");
     parse_release(&out.stdout, &current, target.map(|target| target.package))
@@ -122,8 +129,8 @@ fn parse_release(
     current: &Version,
     package: Option<Package>,
 ) -> Result<Option<Release>, String> {
-    let published: Published =
-        serde_json::from_slice(payload).map_err(|_| "GitHub вернул неверные данные о релизе.")?;
+    let published: Published = serde_json::from_slice(payload)
+        .map_err(|_| diskreview_core::i18n::text("GitHub вернул неверные данные о релизе."))?;
     let version = published
         .tag_name
         .strip_prefix('v')
@@ -135,7 +142,9 @@ fn parse_release(
                 && !published.prerelease
                 && !published.draft
         })
-        .ok_or("GitHub не вернул стабильный выпуск DiskReview.")?;
+        .ok_or(diskreview_core::i18n::text(
+            "GitHub не вернул стабильный выпуск DiskReview.",
+        ))?;
     if version <= *current {
         return Ok(None);
     }
@@ -170,7 +179,8 @@ fn parse_release(
 }
 
 fn curl(seconds: u32, max_bytes: u64) -> Result<Command, String> {
-    let executable = platform::tool("curl").ok_or("Для обновлений нужен curl.")?;
+    let executable =
+        platform::tool("curl").ok_or(diskreview_core::i18n::text("Для обновлений нужен curl."))?;
     let mut command = platform::background(&executable);
     command
         .args([
@@ -198,34 +208,57 @@ fn curl(seconds: u32, max_bytes: u64) -> Result<Command, String> {
 }
 
 pub fn download(target: Target, release: Release) -> Result<Prepared, String> {
-    let asset = release
-        .asset
-        .ok_or("Для этой установки нет подходящего выпуска.")?;
-    let original_digest = sha256(&target.exe)
-        .map_err(|error| format!("Не удалось прочитать текущую версию. {error}"))?;
+    let asset = release.asset.ok_or(diskreview_core::i18n::text(
+        "Для этой установки нет подходящего выпуска.",
+    ))?;
+    let original_digest = sha256(&target.exe).map_err(|error| {
+        diskreview_core::localized_format!(
+            "Не удалось прочитать текущую версию. {error}",
+            error = error
+        )
+    })?;
     let dir = tempfile::Builder::new()
         .prefix("diskreview-update-")
         .tempdir()
-        .map_err(|error| format!("Не удалось подготовить временную папку. {error}"))?;
+        .map_err(|error| {
+            diskreview_core::localized_format!(
+                "Не удалось подготовить временную папку. {error}",
+                error = error
+            )
+        })?;
     let archive = dir.path().join("download");
     let out = curl(120, asset.size)?
         .arg("--output")
         .arg(&archive)
         .arg(&asset.url)
         .output()
-        .map_err(|error| format!("Не удалось скачать обновление. {error}"))?;
+        .map_err(|error| {
+            diskreview_core::localized_format!(
+                "Не удалось скачать обновление. {error}",
+                error = error
+            )
+        })?;
     if !out.status.success() {
-        return Err("Не удалось скачать обновление с GitHub.".into());
+        return Err(diskreview_core::i18n::text("Не удалось скачать обновление с GitHub.").into());
     }
     if fs::metadata(&archive).map(|meta| meta.len()).ok() != Some(asset.size)
         || !sha256(&archive).is_ok_and(|digest| digest.eq_ignore_ascii_case(&asset.digest))
     {
-        return Err("Контрольная сумма или размер файла не совпали. Обновление отменено.".into());
+        return Err(diskreview_core::i18n::text(
+            "Контрольная сумма или размер файла не совпали. Обновление отменено.",
+        )
+        .into());
     }
-    let payload = platform::prepare(&archive, target.package)
-        .map_err(|error| format!("Не удалось прочитать пакет DiskReview. {error}"))?;
+    let payload = platform::prepare(&archive, target.package).map_err(|error| {
+        diskreview_core::localized_format!(
+            "Не удалось прочитать пакет DiskReview. {error}",
+            error = error
+        )
+    })?;
     #[cfg(target_os = "windows")]
-    let digest = sha256(&payload).map_err(|error| format!("Ошибка чтения пакета. {error}"))?;
+    let digest = sha256(&payload).map_err(|error| {
+        diskreview_core::localized_format!("Ошибка чтения пакета. {error}", error = error)
+    })?;
     #[cfg(target_os = "windows")]
     platform::verify_publisher(&payload).map_err(|error| error.to_string())?;
     Ok(Prepared {
@@ -264,8 +297,10 @@ pub fn take_notice() -> Option<&'static str> {
         return None;
     }
     let notice = match fs::read_to_string(&path).ok()?.as_str() {
-        "ok" => "DiskReview успешно обновлён.",
-        "failed" => "Не удалось установить обновление DiskReview. Повторите проверку в настройках.",
+        "ok" => diskreview_core::i18n::text("DiskReview успешно обновлён."),
+        "failed" => diskreview_core::i18n::text(
+            "Не удалось установить обновление DiskReview. Повторите проверку в настройках.",
+        ),
         _ => return None,
     };
     let _ = fs::remove_file(path);

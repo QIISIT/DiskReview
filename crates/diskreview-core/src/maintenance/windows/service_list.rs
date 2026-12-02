@@ -28,9 +28,9 @@ pub(super) fn read() -> Result<ServiceList, String> {
         return Err(io::Error::last_os_error().to_string());
     }
     let state = State::open().ok();
-    let notice = state
-        .is_none()
-        .then(|| "Профиль недоступен. Режимы запуска доступны для просмотра.".into());
+    let notice = state.is_none().then(|| {
+        crate::i18n::text("Профиль недоступен. Режимы запуска доступны для просмотра.").into()
+    });
     let device_push_available = device_push_available();
     let mut rows = Vec::new();
     // The buffers from SCM contain both aligned records and their UTF-16 strings.
@@ -102,14 +102,16 @@ pub(super) fn read() -> Result<ServiceList, String> {
                 name,
                 key,
                 status: match record.ServiceStatusProcess.dwCurrentState {
-                    SERVICE_RUNNING => "Работает",
-                    SERVICE_STOPPED => "Остановлена",
-                    SERVICE_START_PENDING | SERVICE_CONTINUE_PENDING => "Запускается",
-                    SERVICE_STOP_PENDING => "Останавливается",
-                    SERVICE_PAUSED | SERVICE_PAUSE_PENDING => "Приостановлена",
-                    _ => "Состояние неизвестно",
+                    SERVICE_RUNNING => crate::i18n::text("Работает"),
+                    SERVICE_STOPPED => crate::i18n::text("Остановлена"),
+                    SERVICE_START_PENDING | SERVICE_CONTINUE_PENDING => {
+                        crate::i18n::text("Запускается")
+                    }
+                    SERVICE_STOP_PENDING => crate::i18n::text("Останавливается"),
+                    SERVICE_PAUSED | SERVICE_PAUSE_PENDING => crate::i18n::text("Приостановлена"),
+                    _ => crate::i18n::text("Состояние неизвестно"),
                 },
-                startup: mode.map_or("Режим неизвестен", Mode::label),
+                startup: mode.map_or(crate::i18n::text("Режим неизвестен"), Mode::label),
                 changeable,
                 can_apply,
                 saved,

@@ -402,10 +402,15 @@ pub(super) fn uninstall(
     mut progress: impl FnMut(&str),
 ) -> Result<Removal, String> {
     if !registered(product) {
-        return Err("Не удалось подтвердить выбранную запись Windows Installer.".into());
+        return Err(crate::i18n::text(
+            "Не удалось подтвердить выбранную запись Windows Installer.",
+        )
+        .into());
     }
     if stop.load(Ordering::Relaxed) {
-        return Ok(Removal::unconfirmed("Удаление отменено до запуска."));
+        return Ok(Removal::unconfirmed(crate::i18n::text(
+            "Удаление отменено до запуска.",
+        )));
     }
     let (mut status, locked) = uninstall_once(product)?;
     if retry
@@ -413,39 +418,46 @@ pub(super) fn uninstall(
         && let Some(path) = locked
         && registered(product)
     {
-        progress("Подтверждаем владельца блокировки и запрашиваем закрытие окна приложения…");
+        progress(crate::i18n::text(
+            "Подтверждаем владельца блокировки и запрашиваем закрытие окна приложения…",
+        ));
         if !close_verified_windows(product, &path, stop) {
-            return Err(
-                "Закрытие программы не подтверждено. Сохраните документы и закройте её вручную."
-                    .into(),
-            );
+            return Err(crate::i18n::text(
+                "Закрытие программы не подтверждено. Сохраните документы и закройте её вручную.",
+            )
+            .into());
         }
         if stop.load(Ordering::Relaxed) {
-            return Ok(Removal::unconfirmed(
+            return Ok(Removal::unconfirmed(crate::i18n::text(
                 "Программа закрыта. Повтор удаления отменён.",
-            ));
+            )));
         }
         if !registered(product) {
-            return Err("Запись установки изменилась. Обновите список.".into());
+            return Err(crate::i18n::text("Запись установки изменилась. Обновите список.").into());
         }
-        progress("Программа закрыта. Запускаем один повтор удаления.");
+        progress(crate::i18n::text(
+            "Программа закрыта. Запускаем один повтор удаления.",
+        ));
         status = uninstall_once(product)?.0;
     }
     match status {
         0 if product_text(&product.code, "ProductName").0 == 1605 => Ok(Removal::verified(
-            format!("Удаление {} подтверждено Windows Installer.", product.name),
+            localized_format!("Удаление {} подтверждено Windows Installer.", product.name),
         )),
-        0 => Ok(Removal::unconfirmed(
+        0 => Ok(Removal::unconfirmed(crate::i18n::text(
             "Установщик завершился. Исчезновение записи установки ещё не подтверждено.",
-        )),
-        1602 => Ok(Removal::unconfirmed(
+        ))),
+        1602 => Ok(Removal::unconfirmed(crate::i18n::text(
             "Удаление отменено в Windows Installer.",
-        )),
-        1618 => Err("Windows Installer занят другой операцией.".into()),
-        1641 | 3010 => Ok(Removal::unconfirmed(
+        ))),
+        1618 => Err(crate::i18n::text("Windows Installer занят другой операцией.").into()),
+        1641 | 3010 => Ok(Removal::unconfirmed(crate::i18n::text(
             "Windows Installer завершил операцию. Windows требует перезагрузку.",
+        ))),
+        code => Err(localized_format!(
+            "Windows Installer завершился с кодом {code}.",
+            code = code
         )),
-        code => Err(format!("Windows Installer завершился с кодом {code}.")),
     }
 }
 

@@ -42,6 +42,15 @@ struct Backup {
 }
 
 pub fn scan() -> Result<Vec<RegistryEntry>, String> {
+    scan_with_stop(&std::sync::atomic::AtomicBool::new(false))
+}
+
+pub fn scan_with_stop(stop: &std::sync::atomic::AtomicBool) -> Result<Vec<RegistryEntry>, String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let cancelled = || crate::i18n::text("Операция остановлена.").to_string();
+    if stop.load(Relaxed) {
+        return Err(cancelled());
+    }
     let (paths, _) = locations()?;
     let registry = RegistryRoots::current().map_err(|error| error.to_string())?;
     let mut entries = Vec::new();
@@ -55,6 +64,7 @@ pub fn scan() -> Result<Vec<RegistryEntry>, String> {
         if let Some(root) = root {
             entries.extend(
                 root.enum_keys()
+                    .take_while(|_| !stop.load(Relaxed))
                     .take(8192)
                     .filter_map(Result::ok)
                     .filter_map(|name| {
@@ -67,8 +77,11 @@ pub fn scan() -> Result<Vec<RegistryEntry>, String> {
     }
     entries
         .sort_by_cached_key(|entry| (entry.uninstall.is_some(), entry.name.to_ascii_lowercase()));
-    references::scan(&paths, &mut entries);
-    entries.extend(machine::scan());
+    references::scan(&paths, &mut entries, stop);
+    entries.extend(machine::scan(stop));
+    if stop.load(Relaxed) {
+        return Err(cancelled());
+    }
     Ok(entries)
 }
 
@@ -163,12 +176,14 @@ pub(crate) fn open_physical(root: &RegKey, name: &str) -> io::Result<RegKey> {
     match key.get_raw_value("SymbolicLinkValue") {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(key),
         Err(error) => Err(error),
-        Ok(_) => Err(io::Error::other("В разделе реестра обнаружена ссылка.")),
+        Ok(_) => Err(io::Error::other(crate::i18n::text(
+            "В разделе реестра обнаружена ссылка.",
+        ))),
     }
 }
 
 fn locations() -> Result<(Vec<PathBuf>, PathBuf), String> {
-    let base = BaseDirs::new().ok_or("Локальный профиль Windows недоступен.")?;
+    let base = BaseDirs::new().ok_or(crate::i18n::text("Локальный профиль Windows недоступен."))?;
     let data = base.data_local_dir();
     Ok((
         program_roots(),
@@ -369,7 +384,9 @@ impl Transaction {
         }
         let key = RegKey::predef(handle);
         if !native_name(&key)?.eq_ignore_ascii_case(&format!(r"{native_root}\{name}")) {
-            return Err(io::Error::other("В записи запуска обнаружена ссылка."));
+            return Err(io::Error::other(crate::i18n::text(
+                "В записи запуска обнаружена ссылка.",
+            )));
         }
         Ok(key)
     }
@@ -405,8 +422,9 @@ pub(crate) fn native_name(key: &RegKey) -> io::Result<String> {
     };
     let name_bytes = data[0];
     if status < 0 || name_bytes > 2044 || needed < name_bytes + 4 || !name_bytes.is_multiple_of(2) {
-        return Err(io::Error::other(format!(
-            "Не удалось проверить путь записи реестра (0x{status:08x})."
+        return Err(io::Error::other(localized_format!(
+            "Не удалось проверить путь записи реестра (0x{status:08x}).",
+            status = status
         )));
     }
     let units: Vec<_> = data[1..]
@@ -424,7 +442,9 @@ fn clean_at(
     entries: &[RegistryEntry],
 ) -> io::Result<RegistryCleanup> {
     if entries.len() > MAX_ENTRIES {
-        return Err(io::Error::other("Слишком много выбранных записей реестра."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Слишком много выбранных записей реестра.",
+        )));
     }
     let tx = Transaction::new()?;
     let mut verified = Vec::new();
@@ -466,7 +486,7 @@ fn clean_at(
         let checked = (|| {
             let root = registry
                 .for_entry(entry)
-                .ok_or_else(|| io::Error::other("Раздел больше недоступен."))?;
+                .ok_or_else(|| io::Error::other(crate::i18n::text("Раздел больше недоступен.")))?;
             let key = tx.key(root, &native_name(root)?, &entry.name)?;
             let current = if uninstall_record {
                 uninstall::stale_entry(&key, &entry.name, roots)
@@ -474,9 +494,9 @@ fn clean_at(
                 stale_entry(&key, &entry.name, roots)
             };
             if current.as_ref() != Some(entry) {
-                return Err(io::Error::other(
+                return Err(io::Error::other(crate::i18n::text(
                     "Запись или файл изменились после проверки.",
-                ));
+                )));
             }
             Ok::<_, io::Error>(key)
         })();
@@ -527,11 +547,11 @@ fn backup_name(name: &OsStr) -> bool {
 fn save_backup(directory: &Path, entries: Vec<RegistryEntry>) -> io::Result<PathBuf> {
     let app_state = directory
         .parent()
-        .ok_or_else(|| io::Error::other("Папка копий недоступна."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Папка копий недоступна.")))?;
     platform::checked_directory(
         app_state
             .parent()
-            .ok_or_else(|| io::Error::other("Локальный профиль недоступен."))?,
+            .ok_or_else(|| io::Error::other(crate::i18n::text("Локальный профиль недоступен.")))?,
     )?;
     for folder in [app_state, directory] {
         match fs::create_dir(folder) {
@@ -554,9 +574,9 @@ fn save_backup(directory: &Path, entries: Vec<RegistryEntry>) -> io::Result<Path
     };
     let bytes = serde_json::to_vec(&Backup { version, entries }).map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_BACKUP {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Копия слишком велика. Проверьте меньше записей за один раз.",
-        ));
+        )));
     }
     file.write_all(&bytes)?;
     file.flush()?;
@@ -579,14 +599,16 @@ fn restore_at(
         .is_some_and(|parent| crate::scan::same_location(parent, directory))
         || !path.file_name().is_some_and(backup_name)
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Выберите резервную копию из профиля DiskReview.",
-        ));
+        )));
     }
     let file = platform::open_file(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || platform::special(&metadata) || metadata.len() > MAX_BACKUP {
-        return Err(io::Error::other("Некорректная резервная копия реестра."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Некорректная резервная копия реестра.",
+        )));
     }
     let mut bytes = Vec::new();
     file.take(MAX_BACKUP + 1).read_to_end(&mut bytes)?;
@@ -595,9 +617,9 @@ fn restore_at(
         || !matches!(backup.version, 1..=3)
         || backup.entries.len() > MAX_ENTRIES
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Формат резервной копии реестра не поддерживается.",
-        ));
+        )));
     }
     let mut restored = 0;
     let mut notes = Vec::new();
@@ -610,9 +632,9 @@ fn restore_at(
             allowed_root(roots, &entry.name, &entry.path).is_some()
         };
         if !valid {
-            return Err(io::Error::other(
+            return Err(io::Error::other(crate::i18n::text(
                 "Резервная копия содержит неподдерживаемую запись.",
-            ));
+            )));
         }
     }
     for entry in &backup.entries {
@@ -631,24 +653,26 @@ fn restore_at(
             }
             let root = registry
                 .for_entry(entry)
-                .ok_or_else(|| io::Error::other("Раздел больше недоступен."))?;
+                .ok_or_else(|| io::Error::other(crate::i18n::text("Раздел больше недоступен.")))?;
             let tx = Transaction::new()?;
             let key = tx.key(root, &native_name(root)?, &entry.name)?;
             let shape = key.query_info()?;
             if shape.values != 0 || shape.sub_keys != 0 {
-                return Err(io::Error::other("В записи уже есть данные."));
+                return Err(io::Error::other(crate::i18n::text(
+                    "В записи уже есть данные.",
+                )));
             }
             if let Some(registration) = &entry.uninstall {
                 for value in &registration.values {
-                    let raw = uninstall::raw(value)
-                        .ok_or_else(|| io::Error::other("Некорректное значение копии."))?;
+                    let raw = uninstall::raw(value).ok_or_else(|| {
+                        io::Error::other(crate::i18n::text("Некорректное значение копии."))
+                    })?;
                     key.set_raw_value(&value.name, &raw)?;
                 }
             } else {
-                let path = entry
-                    .path
-                    .to_str()
-                    .ok_or_else(|| io::Error::other("В копии повреждён путь."))?;
+                let path = entry.path.to_str().ok_or_else(|| {
+                    io::Error::other(crate::i18n::text("В копии повреждён путь."))
+                })?;
                 key.set_value("", &path)?;
             }
             drop(key);
@@ -732,6 +756,11 @@ mod tests {
         fn drop(&mut self) {
             let _ = HKCU.delete_subkey_all(&self.tree);
         }
+    }
+
+    #[test]
+    fn cancelled_registry_scan_never_returns_actionable_entries() {
+        assert!(super::scan_with_stop(&std::sync::atomic::AtomicBool::new(true)).is_err());
     }
 
     #[test]

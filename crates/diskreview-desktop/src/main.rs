@@ -5,6 +5,8 @@
 
 mod controller;
 mod instance;
+#[cfg(windows)]
+mod restore_history;
 mod schedule;
 mod session;
 #[cfg(windows)]
@@ -12,6 +14,7 @@ mod startup_ui;
 mod tray;
 mod update;
 mod update_ui;
+mod window_geometry;
 
 use diskreview_core::{scan, state::State};
 use std::error::Error;
@@ -22,18 +25,30 @@ use std::sync::atomic::AtomicBool;
 slint::include_modules!();
 
 fn main() -> Result<(), Box<dyn Error>> {
+    diskreview_core::i18n::set_english(State::read_english().unwrap_or(false));
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         #[cfg(windows)]
         [flag, id, payload] if flag == "--registry-shared-dlls" => {
             diskreview_core::registry_cleanup::machine_action(
-                id.to_str().ok_or("Некорректная сессия")?,
-                payload.to_str().ok_or("Некорректное действие")?,
+                id.to_str()
+                    .ok_or(diskreview_core::i18n::text("Некорректная сессия"))?,
+                payload
+                    .to_str()
+                    .ok_or(diskreview_core::i18n::text("Некорректное действие"))?,
             )?;
         }
         [] => launch_window(false, false)?,
         [flag] if flag == "--start-minimized" => launch_window(false, true)?,
         [flag] if flag == "--scheduled-scan" => schedule::run()?,
+        [flag, id] if flag == "--review-scheduled" => {
+            State::open()?.request_plan(
+                id.to_str()
+                    .ok_or(diskreview_core::i18n::text("Код плана недоступен"))?
+                    .parse()?,
+            )?;
+            launch_window(false, false)?;
+        }
         [flag] if flag == "--review-scheduled" => launch_window(true, false)?,
         [flag] if flag == "--help" => {
             println!(
@@ -49,7 +64,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         [flag, folder_option, folder] if flag == "--scan-json" && folder_option == "--folder" => {
             scan_json(Some(PathBuf::from(folder)))?;
         }
-        _ => return Err("используйте diskreview --help для просмотра команд".into()),
+        _ => {
+            return Err(diskreview_core::i18n::text(
+                "используйте diskreview --help для просмотра команд",
+            )
+            .into());
+        }
     }
     Ok(())
 }
@@ -71,7 +91,10 @@ fn launch_window(scheduled_review: bool, start_hidden: bool) -> Result<(), Box<d
             return Ok(());
         }
         Err(error) => {
-            let message = format!("Не удалось проверить, запущена ли программа: {error}");
+            let message = diskreview_core::localized_format!(
+                "Не удалось проверить, запущена ли программа: {error}",
+                error = error
+            );
             session::show_message(&message);
             return Err(message.into());
         }
@@ -91,10 +114,11 @@ fn launch_window(scheduled_review: bool, start_hidden: bool) -> Result<(), Box<d
 
 fn already_running() {
     const MESSAGE: &str = "DiskReview уже запущен. Открыто существующее окно.";
+    let message = diskreview_core::i18n::text(MESSAGE);
     if let Some(path) = std::env::var_os("DISKREVIEW_INSTANCE_NOTICE") {
-        let _ = std::fs::write(path, MESSAGE);
+        let _ = std::fs::write(path, message);
     }
-    eprintln!("DiskReview: {MESSAGE}");
+    eprintln!("DiskReview: {message}");
     #[cfg(target_os = "windows")]
     if std::env::var_os("DISKREVIEW_INSTANCE_NOTICE").is_none() {
         use std::ffi::OsStr;
@@ -108,7 +132,7 @@ fn already_running() {
                 .chain([0])
                 .collect::<Vec<u16>>()
         };
-        let text = wide(MESSAGE);
+        let text = wide(message);
         let title = wide("DiskReview");
         unsafe {
             MessageBoxW(
@@ -123,12 +147,27 @@ fn already_running() {
 
 fn run_window(instance: instance::Instance, start_hidden: bool) -> Result<(), Box<dyn Error>> {
     let app = AppWindow::new()?;
+    use slint::ComponentHandle as _;
+    app.global::<Locale>()
+        .on_text(|msg| diskreview_core::i18n::text(msg.as_str()).into());
+    app.global::<Locale>()
+        .set_preferred_english(diskreview_core::i18n::english());
+    let weak = app.as_weak();
+    app.global::<Locale>().on_set_language(move |english| {
+        if let Some(app) = weak.upgrade() {
+            match State::open().and_then(|s| s.set_english(english)) {
+                Ok(()) => app.global::<Locale>().set_preferred_english(english),
+                Err(e) => app.set_status(e.to_string().into()),
+            }
+        }
+    });
     controller::connect(&app, instance);
     schedule::connect(&app);
     #[cfg(windows)]
     startup_ui::connect(&app);
     let handoff = update_ui::connect(&app);
     let _tray = tray::connect(&app, start_hidden)?;
+    let _geometry = window_geometry::connect(&app);
     slint::run_event_loop_until_quit()?;
     if let Some((prepared, restart)) = handoff.borrow_mut().take() {
         update::finish(prepared, restart);

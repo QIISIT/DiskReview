@@ -53,7 +53,7 @@ jobs:
           portable="DiskReview-$version-Windows-x64-portable.zip"
           setup="DiskReview-$version-Windows-x64-Setup.exe"
           files=()
-          for package in "$linux" "$portable" "$setup"; do
+          for package in "$linux" "$portable" "$setup" "diskreview_${version}_amd64.deb" "DiskReview-$version-Linux-x64.AppImage"; do
             tr -d '\r' < "$package.sha256" | sha256sum -c -
             files+=("$package" "$package.sha256")
           done

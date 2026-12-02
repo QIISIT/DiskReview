@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { LineEdit, ListView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
@@ -15,17 +16,17 @@ export component CustomRules inherits VerticalLayout {
 
     spacing: 10px;
     Text {
-        text: "Глубокая проверка ищет совпадения в выбранной папке. Найденные по своим правилам файлы нужно отметить вручную.";
+        text: Locale.text("Глубокая проверка ищет совпадения в выбранной папке. Найденные по своим правилам файлы нужно отметить вручную.");
         color: Colors.mute;
         wrap: word-wrap;
     }
-    Text { text: "Полный путь к папке в домашнем профиле"; color: Colors.ink; }
+    Text { text: Locale.text("Полный путь к папке в домашнем профиле"); color: Colors.ink; }
     folder := LineEdit { enabled: root.enabled; }
-    Text { text: "Маски имён через «;»"; color: Colors.ink; }
+    Text { text: Locale.text("Маски имён через «;»"); color: Colors.ink; }
     masks := LineEdit { enabled: root.enabled; placeholder-text: "*.log;report-??.tmp"; }
     HorizontalLayout {
         Action {
-            label: "Добавить правило";
+            label: Locale.text("Добавить правило");
             primary: true;
             enabled: root.enabled && folder.text != "" && masks.text != "";
             clicked => {
@@ -53,7 +54,7 @@ export component CustomRules inherits VerticalLayout {
                     Text { text: item.masks; color: Colors.mute; overflow: elide; }
                 }
                 Action {
-                    label: "Убрать правило";
+                    label: Locale.text("Убрать правило");
                     enabled: root.enabled;
                     clicked => { root.remove(item.folder); }
                 }

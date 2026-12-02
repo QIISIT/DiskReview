@@ -3,6 +3,8 @@
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 compile_error!("DiskReview supports Linux and Windows");
 
+#[macro_use]
+pub mod i18n;
 pub mod custom_rules;
 #[cfg(windows)]
 pub mod install_monitor;
