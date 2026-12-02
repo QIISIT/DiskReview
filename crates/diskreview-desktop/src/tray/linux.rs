@@ -199,7 +199,8 @@ fn autostart_directory() -> io::Result<PathBuf> {
     {
         return Err(startup_error());
     }
-    for ancestor in directory.ancestors().rev() {
+    let ancestors: Vec<_> = directory.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
         match ancestor.symlink_metadata() {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => (),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),

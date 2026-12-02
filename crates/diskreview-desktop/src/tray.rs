@@ -6,7 +6,7 @@ mod platform;
 mod platform;
 
 use crate::{AppWindow, controller::raise_window};
-use diskreview_core::state::State;
+use diskreview_core::state::{State, TraySettings};
 use slint::winit_030::WinitWindowAccessor as _;
 use slint::{CloseRequestResponse, ComponentHandle as _, Timer, TimerMode};
 use std::cell::RefCell;
@@ -14,27 +14,6 @@ use std::io;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
-
-const PREFERENCE: &str = "tray.behavior";
-
-#[derive(Clone, Copy)]
-struct Settings {
-    hide: bool,
-    startup: bool,
-}
-
-impl Settings {
-    fn parse(value: Option<&str>) -> Self {
-        Self {
-            hide: !matches!(value, Some("0,0" | "0,1")),
-            startup: matches!(value, Some("0,1" | "1,1")),
-        }
-    }
-
-    fn encode(self) -> String {
-        format!("{},{}", u8::from(self.hide), u8::from(self.startup))
-    }
-}
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -56,11 +35,11 @@ fn named_action(id: i32) -> Option<Action> {
 }
 
 struct Session {
-    settings: Settings,
+    settings: TraySettings,
     ready: bool,
     startup_deadline: Option<Instant>,
     actions: Receiver<Action>,
-    save: Option<Receiver<Result<Settings, String>>>,
+    save: Option<Receiver<Result<TraySettings, String>>>,
     scan: Option<Receiver<Result<(), String>>>,
 }
 
@@ -70,13 +49,9 @@ pub struct Tray {
 }
 
 pub fn connect(window: &AppWindow, start_hidden: bool) -> Result<Tray, slint::PlatformError> {
-    let settings = Settings::parse(
-        State::open()
-            .and_then(|state| state.preference(PREFERENCE))
-            .ok()
-            .flatten()
-            .as_deref(),
-    );
+    let settings = State::open()
+        .and_then(|state| state.tray_settings())
+        .unwrap_or_default();
     window.set_tray_hide(settings.hide);
     window.set_tray_startup(settings.startup);
 
@@ -126,7 +101,7 @@ pub fn connect(window: &AppWindow, start_hidden: bool) -> Result<Tray, slint::Pl
         if session.save.is_some() {
             return;
         }
-        let next = Settings { hide, startup };
+        let next = TraySettings { hide, startup };
         let old = session.settings;
         let (send, recv) = mpsc::channel();
         session.save = Some(recv);
@@ -161,13 +136,13 @@ fn prevent_busy_exit(window: &AppWindow) -> bool {
     true
 }
 
-fn save(old: Settings, next: Settings) -> Result<Settings, String> {
+fn save(old: TraySettings, next: TraySettings) -> Result<TraySettings, String> {
     let state = State::open().map_err(|error| error.to_string())?;
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     if old.startup != next.startup {
         platform::configure_startup(&exe, next.startup).map_err(|error| error.to_string())?;
     }
-    if let Err(error) = state.set_preference(PREFERENCE, Some(&next.encode())) {
+    if let Err(error) = state.set_tray_settings(next) {
         if old.startup != next.startup {
             platform::configure_startup(&exe, old.startup)
                 .map_err(|rollback| format!("Параметры не сохранены. Не удалось восстановить автозапуск. {error}. {rollback}"))?;
@@ -278,21 +253,6 @@ fn startup_error() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn closing_to_tray_defaults_on_and_login_defaults_off() {
-        let defaults = Settings::parse(None);
-        assert!(defaults.hide);
-        assert!(!defaults.startup);
-        for hide in [true, false] {
-            for startup in [true, false] {
-                let original = Settings { hide, startup };
-                let restored = Settings::parse(Some(&original.encode()));
-                assert_eq!(restored.hide, hide);
-                assert_eq!(restored.startup, startup);
-            }
-        }
-    }
-
     #[test]
     fn the_menu_only_exposes_open_scan_and_quit() {
         assert!(matches!(named_action(1), Some(Action::Open)));

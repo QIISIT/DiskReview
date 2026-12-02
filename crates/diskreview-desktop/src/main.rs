@@ -14,7 +14,6 @@ mod update;
 mod update_ui;
 
 use diskreview_core::{scan, state::State};
-use slint::ComponentHandle as _;
 use std::error::Error;
 use std::io;
 use std::path::PathBuf;
