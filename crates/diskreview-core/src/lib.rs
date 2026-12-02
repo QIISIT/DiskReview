@@ -7,9 +7,13 @@ pub mod custom_rules;
 pub mod inventory;
 pub mod maintenance;
 pub mod operations;
+#[cfg(windows)]
+pub mod privacy;
 mod platform;
 mod recycle;
 pub mod registry_cleanup;
+#[cfg(windows)]
+mod registry_values;
 mod rules;
 pub mod scan;
 #[cfg(windows)]

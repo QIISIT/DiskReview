@@ -2,6 +2,8 @@ use crate::{
     AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, PlanRow,
     RegistryRow, ServiceRow, SystemRow,
 };
+#[cfg(windows)]
+use diskreview_core::privacy;
 use diskreview_core::{
     custom_rules::CustomRule,
     inventory::{self, Inventory},
@@ -28,6 +30,10 @@ enum Event {
     Progress(String),
     Scanned(Report, Depth, Option<RegistryScan>),
     RegistryScanned(RegistryScan),
+    #[cfg(windows)]
+    PrivacyScanned(Result<privacy::Plan, String>),
+    #[cfg(windows)]
+    PrivacyApplied(Result<(String, Vec<String>), String>),
     RegistryApplied(Result<String, String>, RegistryScan),
     InventoryUpdated(Inventory),
     Services(Result<ServiceList, String>),
@@ -62,6 +68,10 @@ struct Controller {
     registry_entries: Vec<RegistryEntry>,
     registry_marked: BTreeSet<usize>,
     registry_backups: Vec<PathBuf>,
+    #[cfg(windows)]
+    privacy_plan: Option<privacy::Plan>,
+    #[cfg(windows)]
+    privacy_backups: Vec<PathBuf>,
     pending: Option<Action>,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
@@ -267,6 +277,13 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             let previous = window.get_section();
             if section != previous {
                 controller.inventory_selected = None;
+                #[cfg(windows)]
+                if section == 11 || previous == 11 {
+                    controller.reset_privacy(&window);
+                    if section == 11 {
+                        controller.refresh_privacy_backups(&window);
+                    }
+                }
             }
             if !matches!(section, 1 | 5) {
                 controller.result_group = None;
@@ -336,6 +353,9 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             }
         }
     });
+
+    #[cfg(windows)]
+    bind_privacy(window, &shared);
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -574,6 +594,107 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 .borrow_mut()
                 .change_exclusion(&window, Path::new(path.as_str()), false);
         }
+    });
+}
+
+#[cfg(windows)]
+fn bind_privacy(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    use privacy::Category::{Cookies, Explorer, History, JumpLists, Recent, Thumbnails};
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_privacy_reset(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().reset_privacy(&window);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_privacy_scan(move |recent, jumps, explorer, thumbs, history, cookies| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 11 || !window.get_native_windows() {
+            return;
+        }
+        let selected: Vec<_> = [
+            (recent, Recent),
+            (jumps, JumpLists),
+            (explorer, Explorer),
+            (thumbs, Thumbnails),
+            (history, History),
+            (cookies, Cookies),
+        ]
+        .into_iter()
+        .filter_map(|(checked, kind)| checked.then_some(kind))
+        .collect();
+        if selected.is_empty() {
+            return;
+        }
+        controller.reset_privacy(&window);
+        controller.launch(
+            &window,
+            "Проверяем выбранные следы…",
+            move |stop, _| Event::PrivacyScanned(privacy::scan(&selected, stop)),
+        );
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_privacy_apply(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 11 || !window.get_native_windows() {
+            return;
+        }
+        let Some(plan) = controller.privacy_plan.take() else {
+            return;
+        };
+        controller.reset_privacy(&window);
+        controller.launch(
+            &window,
+            "Повторно проверяем и переносим следы…",
+            move |stop, _| {
+                Event::PrivacyApplied(privacy::clean(plan, stop).map(|report| {
+                    (
+                        format!(
+                            "В корзине: {}. Очищено параметров реестра: {}. Пропущено: {}.",
+                            report.moved, report.registry_values, report.skipped
+                        ),
+                        report.notes,
+                    )
+                }))
+            },
+        );
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_privacy_restore(move |id| {
+        let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) else {
+            return;
+        };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 11 || !window.get_native_windows() {
+            return;
+        }
+        let Some(path) = controller.privacy_backups.get(id).cloned() else {
+            return;
+        };
+        controller.reset_privacy(&window);
+        controller.launch(
+            &window,
+            "Восстанавливаем параметры из копии…",
+            move |_, _| {
+                Event::PrivacyApplied(privacy::restore(&path).map(|count| {
+                    (
+                        format!("Восстановлено параметров реестра: {count}."),
+                        Vec::new(),
+                    )
+                }))
+            },
+        );
+        window.set_cancelable(false);
     });
 }
 
@@ -891,6 +1012,37 @@ impl Controller {
                 }))
             },
         );
+    }
+
+    #[cfg(windows)]
+    fn reset_privacy(&mut self, window: &AppWindow) {
+        self.privacy_plan = None;
+        window.set_privacy_rows(ModelRc::default());
+        window.set_privacy_notes(ModelRc::default());
+        window.set_privacy_status("Выберите категории для проверки.".into());
+    }
+
+    #[cfg(windows)]
+    fn refresh_privacy_backups(&mut self, window: &AppWindow) {
+        match privacy::backups() {
+            Ok(backups) => {
+                self.privacy_backups = backups;
+                window.set_privacy_backups(model(self.privacy_backups.iter().map(|path| {
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .as_ref()
+                        .into()
+                })));
+            }
+            Err(error) => {
+                self.privacy_backups.clear();
+                window.set_privacy_backups(ModelRc::default());
+                window.set_privacy_status(
+                    format!("Не удалось прочитать список копий. {error}").into(),
+                );
+            }
+        }
     }
 
     fn apply_registry(&mut self, window: &AppWindow, backup_index: i32) {
@@ -1276,6 +1428,51 @@ impl Controller {
                     window.set_cleanup_files(false);
                     self.refresh_journal(window);
                     self.refresh_results(window);
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::PrivacyScanned(result)) => {
+                    let cancelled = job.stop.load(Ordering::Relaxed);
+                    self.job = None;
+                    window.set_busy(false);
+                    if window.get_section() == 11 {
+                        let status = match result {
+                            Ok(plan) if !cancelled && !plan.stopped => {
+                                let rows: Vec<SharedString> = plan
+                                    .rows()
+                                    .map(|(category, path)| {
+                                        format!("{} · {path}", category.label()).into()
+                                    })
+                                    .collect();
+                                let count = rows.len();
+                                window.set_privacy_rows(ModelRc::new(VecModel::from(rows)));
+                                window.set_privacy_notes(model(
+                                    plan.notes.iter().map(|note| note.as_str().into()),
+                                ));
+                                self.privacy_plan = (count > 0).then_some(plan);
+                                format!("Записей в плане: {count}.")
+                            }
+                            Ok(_) => "Проверка остановлена.".to_owned(),
+                            Err(error) => error,
+                        };
+                        window.set_privacy_status(status.as_str().into());
+                        window.set_status(status.into());
+                    } else {
+                        window.set_status("Проверка следов завершилась.".into());
+                    }
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::PrivacyApplied(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let (status, notes) = result.unwrap_or_else(|error| (error, Vec::new()));
+                    self.refresh_privacy_backups(window);
+                    window.set_privacy_status(status.as_str().into());
+                    window.set_privacy_notes(model(notes.iter().map(|note| note.as_str().into())));
+                    self.maintenance_notes.push(status.clone());
+                    self.refresh_journal(window);
+                    window.set_status(status.into());
                     return;
                 }
                 Ok(Event::RegistryScanned(result)) => {

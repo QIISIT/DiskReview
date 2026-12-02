@@ -1,0 +1,99 @@
+import { CheckBox, ComboBox, ListView } from "std-widgets.slint";
+import { Action, Colors } from "shell.slint";
+import { ConfirmAction } from "system-views.slint";
+
+export component PrivacyView inherits VerticalLayout {
+    in property <[string]> rows;
+    in property <[string]> backups;
+    in property <string> status;
+    in property <[string]> notes;
+    in property <bool> busy;
+    property <int> confirmation: -1;
+    callback back();
+    callback scan(bool, bool, bool, bool, bool, bool);
+    callback reset();
+    callback apply();
+    callback restore(int);
+
+    spacing: 8px;
+    HorizontalLayout {
+        spacing: 8px;
+        Action {
+            label: "К очистке"; enabled: !root.busy;
+            clicked => { root.back(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Action {
+            label: "Проверить выбранное";
+            enabled: !root.busy && root.confirmation < 0 &&
+                (recent.checked || jumps.checked || explorer.checked || thumbs.checked || history.checked || cookies.checked);
+            clicked => { root.scan(recent.checked, jumps.checked, explorer.checked, thumbs.checked, history.checked, cookies.checked); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            recent := CheckBox { text: "Недавние файлы"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            jumps := CheckBox { text: "Списки переходов"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            explorer := CheckBox { text: "История Проводника и «Выполнить»"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            thumbs := CheckBox { text: "Кэш эскизов"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            history := CheckBox { text: "История браузеров"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+            cookies := CheckBox { text: "Cookies браузеров"; enabled: !root.busy; toggled => { root.reset(); root.confirmation = -1; } }
+        }
+    }
+    if jumps.checked || history.checked || cookies.checked : Text {
+        text: (jumps.checked ? "Списки переходов могут содержать закреплённые элементы. " : "") +
+            (history.checked ? "Очистка истории Chromium также сбросит список загрузок. " : "") +
+            (cookies.checked ? "После очистки cookies может потребоваться снова войти на сайты. " : "") +
+            ((history.checked || cookies.checked) ? "Перед проверкой полностью закройте браузеры." : "");
+        wrap: word-wrap;
+        color: Colors.ink;
+    }
+    Text { text: root.status; wrap: word-wrap; color: Colors.mute; }
+    ListView {
+        vertical-stretch: 1;
+        for row[index] in root.rows.length + root.notes.length : Text {
+            min-height: 36px;
+            text: index < root.rows.length ? root.rows[index] : root.notes[index - root.rows.length];
+            color: index < root.rows.length ? Colors.ink : Colors.mute;
+            wrap: char-wrap;
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        if root.backups.length > 0 : ComboBox {
+            model: root.backups; enabled: !root.busy && root.confirmation < 0;
+            current-index <=> root.backup-index;
+        }
+        if root.backups.length > 0 : Action {
+            label: "Восстановить реестр…";
+            enabled: !root.busy && root.confirmation < 0 && root.backup-index >= 0;
+            clicked => { root.confirmation = 1; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Action {
+            label: "Очистить проверенное…";
+            enabled: !root.busy && root.rows.length > 0 && root.confirmation < 0;
+            clicked => { root.confirmation = 0; }
+        }
+    }
+    property <int> backup-index: 0;
+    if root.confirmation >= 0 : ConfirmAction {
+        heading: root.confirmation == 0 ? "Очистить выбранные следы?" : "Восстановить историю в реестре?";
+        detail: root.confirmation == 0 ?
+            "Проверенные файлы будут перенесены в корзину. Параметры реестра будут скопированы перед очисткой." :
+            "Параметры будут восстановлены из выбранной копии, если Windows ещё не создала новую историю.";
+        confirm-label: root.confirmation == 0 ? "Подтвердить очистку" : "Подтвердить восстановление";
+        enabled: !root.busy;
+        confirmed => {
+            if (root.confirmation == 0) { root.apply(); }
+            else { root.restore(root.backup-index); }
+            root.confirmation = -1;
+        }
+        cancelled => { root.confirmation = -1; }
+    }
+}
