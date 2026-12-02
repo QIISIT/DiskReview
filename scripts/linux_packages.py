@@ -68,6 +68,9 @@ def appimage(binary, directory, version, runtime):
         root = Path(temp) / "AppDir"
         root.mkdir()
         payload(root, binary)
+        desktop = root / "usr/share/applications" / (APP_ID + ".desktop")
+        with desktop.open("a", encoding="utf-8") as entry:
+            entry.write("X-AppImage-Version=" + version + "\n")
         (root / "AppRun").symlink_to("usr/bin/diskreview")
         (root / (APP_ID + ".desktop")).symlink_to("usr/share/applications/" + APP_ID + ".desktop")
         (root / (APP_ID + ".svg")).symlink_to("usr/share/icons/hicolor/scalable/apps/" + APP_ID + ".svg")

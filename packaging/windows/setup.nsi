@@ -4,6 +4,12 @@ OutFile "${APP_SETUP}"
 InstallDir "$LOCALAPPDATA\Programs\DiskReview"
 InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\DiskReview" "InstallLocation"
 RequestExecutionLevel user
+VIProductVersion "${APP_VERSION}.0"
+VIAddVersionKey "ProductName" "DiskReview"
+VIAddVersionKey "FileDescription" "DiskReview Setup"
+VIAddVersionKey "FileVersion" "${APP_VERSION}"
+VIAddVersionKey "ProductVersion" "${APP_VERSION}"
+VIAddVersionKey "LegalCopyright" "DiskReview contributors"
 SetCompressor /SOLID lzma
 
 !include "MUI2.nsh"

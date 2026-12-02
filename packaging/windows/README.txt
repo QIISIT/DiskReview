@@ -10,7 +10,7 @@ Portable и установленная версия используют оди�
 обновить portable, замените распакованную папку файлами нового выпуска.
 
 SHA-256 указаны рядом с файлами выпуска на GitHub.
-https://github.com/QIISIT/projector/releases
+https://github.com/QIISIT/DiskReview/releases
 
 Приложение распространяется по GNU GPL 3.0. Текст в LICENSE.txt.
-Исходники и инструкции сборки: https://github.com/QIISIT/projector
+Исходники и инструкции сборки: https://github.com/QIISIT/DiskReview

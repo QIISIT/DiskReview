@@ -10,7 +10,7 @@ name = "diskreview"
 path = "src/main.rs"
 
 [dependencies]
-diskreview-core = { version = "0.1.9", path = "../diskreview-core" }
+diskreview-core = { version = "0.2.0", path = "../diskreview-core" }
 directories = "6"
 semver = "1"
 serde = { version = "1", features = ["derive"] }
