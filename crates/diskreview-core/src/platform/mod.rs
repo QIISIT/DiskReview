@@ -15,7 +15,11 @@ use windows as os;
 
 #[cfg(target_os = "windows")]
 pub use os::open_idle_file;
-pub use os::{contains, directory_identity, identity, open_file, owned, process_names, special};
+#[cfg(windows)]
+pub(crate) use os::token_info;
+pub use os::{
+    contains, directory_identity, identity, open_file, owned, owned_open, process_names, special,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
@@ -113,9 +117,7 @@ pub fn sources(deep: bool) -> (Vec<Source>, Vec<String>) {
         notes
             .push("Каталог кэша находится вне домашнего профиля. Кэши браузеров пропущены.".into());
     }
-    if (cfg!(target_os = "linux") && deep)
-        || (cfg!(target_os = "windows") && contains(base.home_dir(), &temp))
-    {
+    if contains(base.home_dir(), &temp) && (cfg!(target_os = "windows") || deep) {
         sources.push(Source {
             mask: None,
             root: temp,
@@ -161,7 +163,10 @@ pub fn include_custom(
     }
 }
 
-pub(crate) fn profiles(root: &Path, matches_name: impl Fn(&str) -> bool) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn profiles(
+    root: &Path,
+    matches_name: impl Fn(&str) -> bool,
+) -> io::Result<Vec<PathBuf>> {
     checked_directory(root)?;
     let mut paths = Vec::new();
     for (index, entry) in fs::read_dir(root)?.enumerate() {

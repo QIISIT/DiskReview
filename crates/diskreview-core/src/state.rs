@@ -91,6 +91,8 @@ impl Schedule {
     }
 }
 
+const DATABASE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+
 pub struct State {
     db: Connection,
     lock_path: PathBuf,
@@ -109,7 +111,8 @@ impl State {
         let Some(state) = Self::open_read_only()? else {
             return Ok(None);
         };
-        if state.schedule()?.enabled {
+        let _lock = state.cleanup_lock()?;
+        if state.read_schedule()?.enabled {
             Ok(Some(state.exclusions()?))
         } else {
             Ok(None)
@@ -122,7 +125,7 @@ impl State {
             return Ok(None);
         }
         let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.busy_timeout(std::time::Duration::from_millis(150))?;
+        db.busy_timeout(DATABASE_TIMEOUT)?;
         Ok(Some(Self {
             db,
             lock_path: path.with_file_name("cleanup-lock.sqlite3"),
@@ -143,7 +146,11 @@ impl State {
         let folder = path.parent().ok_or("папка настроек недоступна")?;
         fs::create_dir_all(folder)?;
         let db = Connection::open(path)?;
-        db.busy_timeout(std::time::Duration::from_millis(150))?;
+        db.busy_timeout(DATABASE_TIMEOUT)?;
+        let journal_mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if !journal_mode.eq_ignore_ascii_case("wal") {
+            db.pragma_update(None, "journal_mode", "WAL")?;
+        }
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS preferences (
                 key TEXT PRIMARY KEY NOT NULL,
@@ -168,7 +175,7 @@ impl State {
         // A separate connection keeps the interprocess lock while journal entries
         // are committed independently before and after each system action.
         let lock = Connection::open(&self.lock_path)?;
-        lock.busy_timeout(std::time::Duration::from_millis(150))?;
+        lock.busy_timeout(DATABASE_TIMEOUT)?;
         lock.execute_batch("BEGIN IMMEDIATE").map_err(|error| {
             format!("Не удалось заблокировать изменения очистки и исключений. {error}")
         })?;
@@ -369,6 +376,11 @@ impl State {
     }
 
     pub fn schedule(&self) -> Result<Schedule> {
+        let _lock = self.cleanup_lock()?;
+        self.read_schedule()
+    }
+
+    fn read_schedule(&self) -> Result<Schedule> {
         self.preference("schedule")?.map_or_else(
             || Ok(Schedule::default()),
             |value| {
@@ -382,10 +394,31 @@ impl State {
     }
 
     pub fn set_schedule(&self, schedule: Schedule) -> Result<()> {
+        self.configure_schedule(schedule, |_| Ok(()))
+    }
+
+    /// Keep Windows/systemd registration and the stored preference serialized.
+    pub fn configure_schedule(
+        &self,
+        schedule: Schedule,
+        mut configure: impl FnMut(Schedule) -> std::io::Result<()>,
+    ) -> Result<()> {
         if !schedule.valid() {
             return Err("укажите время в диапазоне 00:00–23:59".into());
         }
-        self.set_preference("schedule", Some(&serde_json::to_string(&schedule)?))
+        let _lock = self.cleanup_lock()?;
+        let previous = self.read_schedule()?;
+        let serialized = serde_json::to_string(&schedule)?;
+        let update = configure(schedule)
+            .map_err(|error| error.into())
+            .and_then(|()| self.set_preference("schedule", Some(&serialized)));
+        if let Err(error) = update {
+            return Err(match configure(previous) {
+                Ok(()) => format!("Расписание не обновлено. Прежняя регистрация восстановлена. {error}").into(),
+                Err(recovery) => format!("Расписание не обновлено. Восстановление регистрации не удалось. {error}. {recovery}").into(),
+            });
+        }
+        Ok(())
     }
 
     pub fn request_scheduled_review(&self) -> Result<()> {
@@ -485,6 +518,33 @@ fn path_presence(path: &Path) -> PathPresence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn state_uses_wal_and_rolling_back_a_schedule_restores_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::open_at(&dir.path().join("state.sqlite3")).unwrap();
+        let mode: String = state
+            .db
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let old = Schedule::default();
+        let next = Schedule {
+            enabled: true,
+            ..old
+        };
+        let mut changes = Vec::new();
+        let result = state.configure_schedule(next, |schedule| {
+            changes.push(schedule);
+            if schedule == next {
+                return Err(std::io::Error::other("registration rejected"));
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(changes, [next, old]);
+        assert_eq!(state.schedule().unwrap(), old);
+    }
 
     #[test]
     fn appearance_survives_restart_and_resets_to_theme_colors() {

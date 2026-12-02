@@ -59,4 +59,8 @@ jobs:
           done
           tar -xOf "$linux" DiskReview/LICENSE.txt | cmp - ../LICENSE
           unzip -p "$portable" DiskReview/LICENSE.txt | tr -d '\r' | cmp - ../LICENSE
+          unsigned="DiskReview-$version-Windows-x64-UNSIGNED.txt"
+          if [[ -f "$unsigned" ]]; then
+            files+=("$unsigned")
+          fi
           gh release upload "$DISKREVIEW_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"

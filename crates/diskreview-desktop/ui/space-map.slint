@@ -49,7 +49,7 @@ export component FolderMap inherits VerticalLayout {
     if !root.reviewing : HorizontalLayout {
         spacing: 6px;
         LineEdit {
-            placeholder-text: "Абсолютный путь к папке или диску";
+            placeholder-text: "Абсолютный путь к папке профиля";
             enabled: !root.busy; horizontal-stretch: 1; text <=> root.path;
             accepted => { if (!root.busy && self.text != "") { root.scan(self.text); } }
         }

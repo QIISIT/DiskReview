@@ -183,7 +183,7 @@ fn newly_trashed(path: &Path, size: u64, roots: &[PathBuf], before: &HashSet<Pat
             if fs::symlink_metadata(&trashed).is_ok_and(|meta| {
                 meta.is_file()
                     && !platform::special(&meta)
-                    && platform::owned(&meta)
+                    && platform::owned(&trashed, &meta)
                     && meta.len() == size
             }) {
                 return true;

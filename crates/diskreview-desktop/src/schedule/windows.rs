@@ -2,13 +2,12 @@ use base64::Engine as _;
 use diskreview_core::state::Schedule;
 use std::io;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 fn powershell(script: &str) -> io::Result<Command> {
-    let system =
-        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("SystemRoot недоступен."))?;
-    let executable = PathBuf::from(system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let executable =
+        diskreview_core::maintenance::system_dir()?.join(r"WindowsPowerShell\v1.0\powershell.exe");
     let encoded: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut command = Command::new(executable);
     command
@@ -52,5 +51,19 @@ pub(super) fn notify(exe: &Path, message: &str) -> io::Result<()> {
         _ => Err(io::Error::other(
             "Windows не показала уведомление DiskReview.",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn executable_is_resolved_from_the_windows_system_directory() {
+        let expected = diskreview_core::maintenance::system_dir()
+            .unwrap()
+            .join(r"WindowsPowerShell\v1.0\powershell.exe");
+        assert_eq!(
+            super::powershell("").unwrap().get_program(),
+            expected.as_os_str()
+        );
     }
 }

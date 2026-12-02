@@ -86,6 +86,57 @@ pub fn prepare(archive: &Path, kind: Package) -> io::Result<PathBuf> {
     Ok(payload)
 }
 
+fn publisher_matches(expected: &str, actual: &str) -> bool {
+    let expected = expected.trim();
+    expected.len() == 64
+        && expected.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && expected.eq_ignore_ascii_case(actual.trim())
+}
+
+pub fn verify_publisher(payload: &Path) -> io::Result<()> {
+    let Some(pin) =
+        option_env!("DISKREVIEW_WINDOWS_PUBLISHER_SHA256").filter(|pin| !pin.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let shell = tool(r"WindowsPowerShell\v1.0\powershell")
+        .ok_or_else(|| io::Error::other("Не найден системный PowerShell для проверки подписи."))?;
+    let result = background(&shell)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("publisher.ps1"),
+        ])
+        .env("DISKREVIEW_VERIFY_FILE", payload)
+        .output()?;
+    if !result.status.success() || !publisher_matches(pin, &String::from_utf8_lossy(&result.stdout))
+    {
+        return Err(io::Error::other(
+            "Подпись обновления недействительна или издатель не совпадает.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn publisher_pin_requires_an_exact_sha256_fingerprint() {
+        let digest = "aB".repeat(32);
+        assert!(super::publisher_matches(
+            &digest,
+            &format!("{}\r\n", digest.to_uppercase())
+        ));
+        assert!(!super::publisher_matches(&digest, &"bb".repeat(32)));
+        assert!(!super::publisher_matches("short", "short"));
+        assert!(!super::publisher_matches(
+            &digest,
+            &format!("other {digest}")
+        ));
+    }
+}
+
 pub fn apply(prepared: Prepared, restart: bool) -> io::Result<()> {
     let shell = tool(r"WindowsPowerShell\v1.0\powershell")
         .ok_or_else(|| io::Error::other("не найден системный PowerShell"))?;

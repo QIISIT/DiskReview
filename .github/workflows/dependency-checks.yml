@@ -1,0 +1,41 @@
+name: Dependency checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Install pinned checkers
+        id: setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/cargo-checkers"
+          mkdir -p "$bin"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz -o audit.tgz
+          curl --fail --silent --show-error --location https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/cargo-deny-0.22.2-x86_64-unknown-linux-musl.tar.gz -o deny.tgz
+          cat <<'SUMS' | sha256sum -c -
+          b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  audit.tgz
+          9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf  deny.tgz
+          SUMS
+          for archive in audit.tgz deny.tgz; do
+            case "$archive" in
+              audit.tgz) command=cargo-audit ;;
+              deny.tgz) command=cargo-deny ;;
+            esac
+            entry="$(tar tf "$archive" | awk -F/ -v name="$command" '$NF == name { print }')"
+            test -n "$entry"
+            tar -xOf "$archive" "$entry" > "$bin/$command"
+            chmod +x "$bin/$command"
+          done
+          echo "$bin" >> "$GITHUB_PATH"
+      - run: cargo audit
+      - if: always() && steps.setup.outcome == 'success'
+        run: cargo deny --locked check

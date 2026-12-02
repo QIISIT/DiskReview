@@ -297,6 +297,14 @@ fn scan_source(
                 }
             };
             let path = entry.path();
+            #[cfg(target_os = "linux")]
+            if source.kind == SourceKind::Temp
+                && !fs::symlink_metadata(&path)
+                    .is_ok_and(|metadata| platform::owned(&path, &metadata))
+            {
+                report.skipped_entries += 1;
+                continue;
+            }
             match entry.file_type() {
                 Ok(kind) if kind.is_dir() && nested_source(source.kind) => {
                     if is_excluded(&path, protected) {
@@ -350,7 +358,7 @@ pub(crate) fn directory_chain(root: &Path, parent: &Path) -> io::Result<Vec<Iden
     for part in relative.components() {
         path.push(part);
         let metadata = fs::symlink_metadata(&path)?;
-        if !platform::owned(&metadata) {
+        if !platform::owned(&path, &metadata) {
             return Err(io::Error::other("папка принадлежит другому пользователю"));
         }
         let identity = directory_identity(&path)?;
@@ -440,6 +448,13 @@ pub(crate) fn inspect(
         SourceKind::Custom => Category::Custom,
         SourceKind::Review => Category::Other,
     };
+    // Temporary directories may contain entries supplied by another account.
+    // Drop them before composing any row that would expose their pathname.
+    #[cfg(target_os = "linux")]
+    if source.kind == SourceKind::Temp && !platform::owned(path, &metadata) {
+        return Ok(None);
+    }
+
     let row = |status, reason: &str, rule| Row {
         path: path.into(),
         source: source.label,
@@ -465,7 +480,7 @@ pub(crate) fn inspect(
             None,
         )));
     }
-    if !platform::owned(&metadata) {
+    if !platform::owned(&path, &metadata) {
         return Ok(None);
     }
     if rules::personal_extension(&ext)
@@ -501,7 +516,7 @@ pub(crate) fn inspect(
     let identity = platform::identity(&file, &opened)?;
     if !opened.is_file()
         || platform::special(&opened)
-        || !platform::owned(&opened)
+        || !platform::owned_open(&file, &opened)
         || identity.volume != directories.last().unwrap().volume
         || identity.links != 1
     {
@@ -632,15 +647,15 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
         .ok_or_else(|| io::Error::other("Папка файла недоступна."))?;
     let directories = directory_chain(root, root)?;
     let meta = fs::symlink_metadata(path)?;
-    let valid =
-        |meta: &Metadata| meta.is_file() && !platform::special(meta) && platform::owned(meta);
-    if !valid(&meta) {
+    let valid = |meta: &Metadata| meta.is_file() && !platform::special(meta);
+    if !valid(&meta) || !platform::owned(path, &meta) {
         return Err(io::Error::other("Для этого типа файла корзина недоступна."));
     }
     let mut file = platform::open_file(path)?;
     let opened = file.metadata()?;
     let identity = platform::identity(&file, &opened)?;
     if !valid(&opened)
+        || !platform::owned_open(&file, &opened)
         || identity.volume != directories[0].volume
         || identity.links != 1
         || meta.len() != opened.len()
@@ -692,7 +707,7 @@ pub(crate) fn checked_for_recycle(candidate: &Candidate) -> io::Result<fs::File>
     let opened = file.metadata()?;
     if !opened.is_file()
         || platform::special(&opened)
-        || !platform::owned(&opened)
+        || !platform::owned_open(&file, &opened)
         || platform::identity(&file, &opened)? != candidate.identity
         || opened.len() != candidate.size()
         || opened.modified()? != candidate.modified

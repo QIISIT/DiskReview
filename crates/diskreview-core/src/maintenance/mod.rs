@@ -5,6 +5,8 @@ use std::sync::atomic::AtomicBool;
 mod linux;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
+#[cfg(windows)]
+pub use windows::system_dir;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Service {

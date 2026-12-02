@@ -41,7 +41,7 @@ python3 scripts/package.py
 Исполняемое приложение находится в `crates/diskreview-desktop`. Библиотека `crates/diskreview-core` отвечает за правила, платформенные адаптеры и SQLite. [Архитектура](architecture.md)
 
 
-## Подпись установщика Windows
+## Подпись Windows
 
 В GitHub откройте Settings → Secrets and variables → Actions и добавьте два секрета репозитория:
 
@@ -55,8 +55,10 @@ base64 -w0 codesign.pfx | gh secret set DISKREVIEW_WINDOWS_SIGNING_PFX
 gh secret set DISKREVIEW_WINDOWS_SIGNING_PASSWORD
 ~~~
 
-Desktop builds использует SignTool из Windows SDK для `*-Setup.exe` в сборках из `main`. При отсутствии PFX шаг завершается успешно и оставляет установщик без подписи. Ошибка подписи, доверия или отметки времени прерывает сборку. После проверки Authenticode пересчитывается SHA-256. PR-сборки не получают секреты, а переносимый архив собирается как прежде.
+Для проверки издателя при обновлении добавьте переменную `DISKREVIEW_WINDOWS_PUBLISHER_SHA256` с SHA-256 самого сертификата подписи в DER. Для обязательной подписи добавьте переменную `DISKREVIEW_REQUIRE_SIGNING` со значением `1`. При заданном отпечатке сборка также требует подписи.
 
-Запустите Desktop builds на `main`, скачайте артефакт `DiskReview-windows` и выполните `signtool verify /pa /tw /v ПУТЬ_К_Setup.exe` либо откройте вкладку «Цифровые подписи» в свойствах установщика. Проверьте опубликованный рядом SHA-256. Загрузка артефакта для проверки не публикует выпуск.
+Desktop builds подписывает `DiskReview.exe` перед упаковкой и затем подписывает `*-Setup.exe`. Пароль PFX передаётся PowerShell через стандартный ввод. SignTool обращается к сертификату во временном пользовательском хранилище. Ошибка подписи, доверия, отпечатка или отметки времени прерывает сборку. SHA-256 пакетов рассчитывается после их подписания. Когда подпись целиком не настроена, Windows-артефакт содержит отдельную отметку `UNSIGNED.txt`.
+
+Запустите Desktop builds на `main` и скачайте Windows-артефакт. Проверьте Setup.exe и DiskReview.exe командой `signtool verify /pa /tw /v ПУТЬ_К_EXE` или во вкладке «Цифровые подписи» в свойствах файла. Сверьте SHA-256 пакетов. Сборку с отпечатком издателя проверьте также обновлением со штатным пакетом и пакетом другого издателя с корректной контрольной суммой.
 
 [Документация SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) · [Секреты GitHub Actions](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)

@@ -5,9 +5,11 @@ use std::io;
 use std::mem::MaybeUninit;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+};
 use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -135,8 +137,99 @@ pub fn special(metadata: &Metadata) -> bool {
         || metadata.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000) != 0
 }
 
-pub fn owned(_: &Metadata) -> bool {
-    true
+pub fn owned(path: &Path, metadata: &Metadata) -> bool {
+    if special(metadata) {
+        return false;
+    }
+    const READ_CONTROL: u32 = 0x0002_0000;
+    OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .is_ok_and(|file| {
+            file.metadata()
+                .is_ok_and(|opened| owned_open(&file, &opened))
+        })
+}
+
+pub fn owned_open(file: &File, metadata: &Metadata) -> bool {
+    use std::ptr;
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{EqualSid, OWNER_SECURITY_INFORMATION, TOKEN_USER};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    static TOKEN: OnceLock<Option<Vec<usize>>> = OnceLock::new();
+    if special(metadata) {
+        return false;
+    }
+    let Some(token) = TOKEN
+        .get_or_init(|| token_info(unsafe { GetCurrentProcess() }))
+        .as_ref()
+    else {
+        return false;
+    };
+    let mut sid = ptr::null_mut();
+    let mut descriptor = ptr::null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut sid,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    let matches = status == 0
+        && !sid.is_null()
+        && unsafe {
+            let current = &*token.as_ptr().cast::<TOKEN_USER>();
+            EqualSid(sid, current.User.Sid) != 0
+        };
+    if !descriptor.is_null() {
+        unsafe { LocalFree(descriptor.cast()) };
+    }
+    matches
+}
+
+pub(crate) fn token_info(process: HANDLE) -> Option<Vec<usize>> {
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TokenUser};
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+    let mut token = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut size = 0;
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            std::ptr::null_mut(),
+            0,
+            &mut size,
+        );
+    }
+    if size == 0 || size > 65536 {
+        return None;
+    }
+    let mut data = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            data.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        )
+    } == 0
+    {
+        return None;
+    }
+    Some(data)
 }
 
 pub fn directory_identity(path: &Path) -> io::Result<Identity> {

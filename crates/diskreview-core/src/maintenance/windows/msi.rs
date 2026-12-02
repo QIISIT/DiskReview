@@ -288,42 +288,6 @@ fn lock_owners(resource: &Path) -> HashMap<u32, u64> {
         .collect()
 }
 
-fn token_info(process: HANDLE) -> Option<Vec<usize>> {
-    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TokenUser};
-    let mut token = std::ptr::null_mut();
-    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
-        return None;
-    }
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    let mut size = 0;
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            std::ptr::null_mut(),
-            0,
-            &mut size,
-        );
-    }
-    if size == 0 || size > 65536 {
-        return None;
-    }
-    let mut data = vec![0usize; (size as usize).div_ceil(std::mem::size_of::<usize>())];
-    if unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            data.as_mut_ptr().cast(),
-            size,
-            &mut size,
-        )
-    } == 0
-    {
-        return None;
-    }
-    Some(data)
-}
-
 fn process_matches(process: HANDLE, started: u64, image: &Path, own_token: &[usize]) -> bool {
     use windows_sys::Win32::Security::{EqualSid, TOKEN_USER};
     let mut creation = FILETIME::default();
@@ -345,7 +309,7 @@ fn process_matches(process: HANDLE, started: u64, image: &Path, own_token: &[usi
     {
         return false;
     }
-    let Some(token) = token_info(process) else {
+    let Some(token) = crate::platform::token_info(process) else {
         return false;
     };
     unsafe {
@@ -375,7 +339,7 @@ fn close_verified_windows(product: &MsiProduct, resource: &Path, stop: &AtomicBo
     if owners.is_empty() {
         return false;
     }
-    let Some(token) = token_info(unsafe { GetCurrentProcess() }) else {
+    let Some(token) = crate::platform::token_info(unsafe { GetCurrentProcess() }) else {
         return false;
     };
     let mut windows = Vec::<(HWND, u32)>::new();
