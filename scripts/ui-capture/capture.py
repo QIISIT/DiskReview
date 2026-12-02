@@ -36,7 +36,7 @@ def write_png(raw):
 
 def capture(revision, stage, out):
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         work = Path(temp)
         archive = work / "source.zip"
         subprocess.run(["git", "archive", "--format=zip", "-o", archive, revision], cwd=ROOT, check=True)
@@ -51,8 +51,10 @@ def capture(revision, stage, out):
         shutil.copyfile(HERE / "capture.rs", source / "ui_capture.rs")
         env = {**os.environ, "DISKREVIEW_CAPTURE_OUTPUT": str(out), "DISKREVIEW_CAPTURE_STAGE": stage,
                "SLINT_BACKEND": "winit-software", "CARGO_TARGET_DIR": os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target"))}
-        cmd = ["cargo", "run", "--locked", "--bin", "diskreview"]
-        subprocess.run(cmd, cwd=work, env=env, check=True, timeout=2100)
+        subprocess.run(["cargo", "build", "--locked", "--bin", "diskreview"],
+                       cwd=work, env=env, check=True, timeout=2100)
+        exe = Path(env["CARGO_TARGET_DIR"]) / "debug" / ("diskreview.exe" if os.name == "nt" else "diskreview")
+        subprocess.run([exe], cwd=out, env=env, check=True, timeout=120)
     renders = list(out.glob("*.rgba"))
     if {file.stem for file in renders} != PAGES:
         raise ValueError("Missing section screenshots")

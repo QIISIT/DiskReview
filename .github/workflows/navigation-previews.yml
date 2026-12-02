@@ -25,7 +25,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libfontconfig1-dev xvfb xauth dbus-x11
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-x11-0 libxcb-shape0 libxcb-xfixes0 xvfb xauth dbus-x11
           dbus-run-session -- xvfb-run -a python3 scripts/ui-capture/capture.py "$BASE_REVISION" before previews/before
           dbus-run-session -- xvfb-run -a python3 scripts/ui-capture/capture.py HEAD after previews/after
       - if: runner.os == 'Windows'
