@@ -19,7 +19,7 @@ X11 или Wayland с его штатными клиентскими библи�
 профиля. SHA-256 указаны в файлах .sha256 рядом со сборками на GitHub.
 
 Исходники и описание поддерживаемых сценариев:
-https://github.com/QIISIT/projector
+https://github.com/QIISIT/DiskReview
 
 Приложение распространяется по GNU GPL 3.0. Текст в LICENSE.txt.
-Исходники и инструкции сборки: https://github.com/QIISIT/projector
+Исходники и инструкции сборки: https://github.com/QIISIT/DiskReview

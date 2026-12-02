@@ -61,6 +61,7 @@ jobs:
           unzip -p "$portable" DiskReview/LICENSE.txt | tr -d '\r' | cmp - ../LICENSE
           unsigned="DiskReview-$version-Windows-x64-UNSIGNED.txt"
           if [[ -f "$unsigned" ]]; then
-            files+=("$unsigned")
+            sha256sum "$unsigned" > "$unsigned.sha256"
+            files+=("$unsigned" "$unsigned.sha256")
           fi
           gh release upload "$DISKREVIEW_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
