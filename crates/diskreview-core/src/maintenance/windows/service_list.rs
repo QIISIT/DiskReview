@@ -1,5 +1,8 @@
-use super::{Mode, Service, ServiceList, service_mode};
-use crate::{maintenance::ServiceInfo, state::State};
+use super::{Mode, Service, ServiceList, device_push_available, management, service_mode};
+use crate::{
+    maintenance::{ServiceBackup, ServiceInfo},
+    state::State,
+};
 use std::{io, mem::size_of, ptr};
 use windows::core::PCWSTR;
 use windows_sys::Win32::Foundation::ERROR_MORE_DATA;
@@ -28,6 +31,7 @@ pub(super) fn read() -> Result<ServiceList, String> {
     let notice = state
         .is_none()
         .then(|| "Профиль недоступен. Режимы запуска доступны для просмотра.".into());
+    let device_push_available = device_push_available();
     let mut rows = Vec::new();
     // The buffers from SCM contain both aligned records and their UTF-16 strings.
     let mut buffer = vec![
@@ -70,17 +74,30 @@ pub(super) fn read() -> Result<ServiceList, String> {
                 .unwrap_or_else(|| key.clone());
             let mode = service_mode(&key).ok().flatten();
             let changeable = Service::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .find(|service| key.eq_ignore_ascii_case(service.key()));
-            let saved = match (state.as_ref(), changeable) {
-                (Some(state), Some(service)) => state
-                    .preference(&format!("service.{}", service.key()))
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    .and_then(Mode::from_arg),
-                _ => None,
+            let backup = state
+                .as_ref()
+                .zip(changeable)
+                .map(|(state, service)| ServiceBackup::read(state, service));
+            let can_apply = match (changeable, mode, backup.as_ref()) {
+                (Some(service), Some(current), Some(Ok(backup))) => {
+                    let target = service.recommendation().target;
+                    current != Mode::Disabled
+                        && current != target
+                        && backup.is_none_or(|backup| {
+                            backup.before == current && backup.applied == target
+                        })
+                        && (service != Service::DevicePush || device_push_available)
+                }
+                _ => false,
             };
+            let saved = backup
+                .and_then(Result::ok)
+                .flatten()
+                .filter(|backup| mode.is_some_and(|mode| backup.restore_from(mode)))
+                .map(|backup| backup.before);
             rows.push(ServiceInfo {
                 name,
                 key,
@@ -94,8 +111,8 @@ pub(super) fn read() -> Result<ServiceList, String> {
                 },
                 startup: mode.map_or("Режим неизвестен", Mode::label),
                 changeable,
-                can_disable: state.is_some() && mode.is_some_and(|mode| mode != Mode::Disabled),
-                saved: saved.filter(|_| mode.is_some()),
+                can_apply,
+                saved,
             });
         }
         if complete {
@@ -109,7 +126,11 @@ pub(super) fn read() -> Result<ServiceList, String> {
             row.key.clone(),
         )
     });
-    Ok(ServiceList { rows, notice })
+    Ok(ServiceList {
+        rows,
+        notice,
+        management_warning: Some(management::management_warning()),
+    })
 }
 
 #[cfg(test)]

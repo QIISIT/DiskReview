@@ -1,4 +1,4 @@
-import { ListView, LineEdit, CheckBox, ScrollView } from "std-widgets.slint";
+import { ListView, LineEdit, CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
 export struct SystemRow {
@@ -17,8 +17,9 @@ export struct ServiceRow {
     state: string,
     mode: string,
     detail: string,
-    can-disable: bool,
-    can-restore: bool,
+    can-apply: bool,
+    apply-label: string,
+    restore-label: string,
 }
 
 export component InventoryView inherits VerticalLayout {
@@ -203,6 +204,10 @@ export component WindowsSettings inherits VerticalLayout {
 export component ServicesView inherits VerticalLayout {
     in property <[ServiceRow]> rows;
     in-out property <string> query;
+    in-out property <int> scenario;
+    in property <[string]> scenarios;
+    in property <bool> scenario-enabled;
+    in property <string> management;
     in property <bool> busy;
     in property <bool> native-profile;
     in property <string> notice;
@@ -237,9 +242,18 @@ export component ServicesView inherits VerticalLayout {
                 clicked => { root.selected = -1; root.reload(); }
             }
         }
+        if root.scenario-enabled : ComboBox {
+            model: root.scenarios;
+            current-index <=> root.scenario;
+            enabled: !root.busy && root.confirm-title == "";
+            selected => { root.selected = -1; root.filter(); }
+        }
+        if root.management != "" : Text { text: root.management; color: Colors.mute; wrap: word-wrap; }
         if root.notice != "" : Text { text: root.notice; color: Colors.mute; wrap: word-wrap; }
         if root.rows.length == 0 && root.notice == "" : Text {
-            text: root.query != "" ? "По этому запросу службы не найдены." : "Службы не найдены. Нажмите «Обновить», чтобы повторить.";
+            text: root.query != "" ? "По этому запросу службы не найдены."
+                  : root.scenario > 0 ? "На этом ПК нет служб для выбранного сценария."
+                  : "Службы не найдены. Нажмите «Обновить», чтобы повторить.";
             color: Colors.mute; wrap: word-wrap;
         }
         ListView {
@@ -262,19 +276,19 @@ export component ServicesView inherits VerticalLayout {
                       root.rows[root.selected].state + " · " + root.rows[root.selected].mode;
                 color: Colors.ink; wrap: word-wrap;
             }
-            if root.rows[root.selected].id >= 0 : VerticalLayout {
+            if root.rows[root.selected].detail != "" : VerticalLayout {
                 spacing: 6px;
                 Text { text: root.rows[root.selected].detail; color: Colors.mute; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 8px;
-                    Action {
-                        label: "Отключить запуск…";
-                        enabled: !root.busy && root.rows[root.selected].can-disable;
+                    if root.rows[root.selected].apply-label != "" : Action {
+                        label: root.rows[root.selected].apply-label;
+                        enabled: !root.busy && root.rows[root.selected].can-apply;
                         clicked => { root.service-request(root.rows[root.selected].id, false); }
                     }
-                    Action {
-                        label: "Вернуть исходный режим…";
-                        enabled: !root.busy && root.rows[root.selected].can-restore;
+                    if root.rows[root.selected].restore-label != "" : Action {
+                        label: root.rows[root.selected].restore-label;
+                        enabled: !root.busy;
                         clicked => { root.service-request(root.rows[root.selected].id, true); }
                     }
                     Rectangle { horizontal-stretch: 1; }

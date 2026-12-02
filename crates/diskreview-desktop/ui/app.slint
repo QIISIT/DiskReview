@@ -280,6 +280,9 @@ export component AppWindow inherits Window {
     in property <bool> map-personal;
     in property <[ServiceRow]> services;
     in-out property <string> service-query;
+    in-out property <int> service-scenario;
+    in property <[string]> service-scenarios;
+    in property <string> service-management;
     in property <string> service-message;
     in property <string> result-group;
     in property <[string]> component-names;
@@ -891,6 +894,9 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     rows: root.services; query <=> root.service-query; busy: root.busy;
                     native-profile: root.native-profile; notice: root.service-message;
+                    scenario-enabled: root.native-windows;
+                    scenario <=> root.service-scenario; scenarios: root.service-scenarios;
+                    management: root.service-management;
                     confirm-title: root.confirm-title; confirm-detail: root.confirm-detail; confirm-label: root.confirm-label;
                     reload => { root.services_requested(); }
                     filter => { root.services_filtered(); }

@@ -8,41 +8,8 @@ pub(crate) mod windows;
 #[cfg(windows)]
 pub use windows::system_dir;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Service {
-    Print,
-    Fax,
-}
-
-impl Service {
-    pub const ALL: [Self; 2] = [Self::Print, Self::Fax];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Print => "Печать",
-            Self::Fax => "Факс",
-        }
-    }
-
-    pub fn effect(self) -> &'static str {
-        match self {
-            Self::Print => {
-                "Затронет принтеры и печать в PDF. Новый режим действует при следующем запуске службы."
-            }
-            Self::Fax => {
-                "Затронет приём и отправку факсов. Новый режим действует при следующем запуске службы."
-            }
-        }
-    }
-
-    #[cfg(any(target_os = "windows", test))]
-    fn key(self) -> &'static str {
-        match self {
-            Self::Print => "Spooler",
-            Self::Fax => "Fax",
-        }
-    }
-}
+mod services;
+pub use services::{Scenario, Service};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -86,13 +53,14 @@ pub struct ServiceInfo {
     pub status: &'static str,
     pub startup: &'static str,
     pub changeable: Option<Service>,
-    pub can_disable: bool,
+    pub can_apply: bool,
     pub saved: Option<Mode>,
 }
 
 pub struct ServiceList {
     pub rows: Vec<ServiceInfo>,
     pub notice: Option<String>,
+    pub management_warning: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -239,7 +207,44 @@ pub fn open_leftover_folder(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ServiceBackup {
+    before: Mode,
+    applied: Mode,
+}
+
+#[cfg(any(windows, test))]
+impl ServiceBackup {
+    fn decode(value: &str) -> Result<Self, String> {
+        let (before, applied) = value.split_once(':').unwrap_or((value, "disabled"));
+        let before = Mode::from_arg(before);
+        let applied = Mode::from_arg(applied);
+        match (before, applied) {
+            (Some(before), Some(applied @ (Mode::Manual | Mode::Disabled)))
+                if before != applied && before != Mode::Disabled =>
+            {
+                Ok(Self { before, applied })
+            }
+            _ => Err("Сохранённый исходный режим повреждён.".into()),
+        }
+    }
+
+    fn read(state: &crate::state::State, service: Service) -> Result<Option<Self>, String> {
+        state
+            .preference(&format!("service.{}", service.key()))
+            .map_err(|error| error.to_string())?
+            .as_deref()
+            .map(Self::decode)
+            .transpose()
+    }
+
+    fn restore_from(self, current: Mode) -> bool {
+        current == self.applied || current == self.before
+    }
+}
+
+#[cfg(any(windows, test))]
 fn edit_service(
     state: &crate::state::State,
     service: Service,
@@ -249,30 +254,29 @@ fn edit_service(
 ) -> Result<Mode, String> {
     let key = format!("service.{}", service.key());
     let current = read()?.ok_or("Служба отсутствует или тип запуска недоступен.")?;
-    let saved = state
-        .preference(&key)
-        .map_err(|error| error.to_string())?
-        .as_deref()
-        .and_then(Mode::from_arg);
+    let backup = ServiceBackup::read(state, service)?;
     let target = if restore {
-        let target = saved
-            .filter(|mode| *mode != Mode::Disabled)
-            .ok_or("Исходный режим не записан.")?;
-        if current != Mode::Disabled && current != target {
+        let backup = backup.ok_or("Исходный режим не записан.")?;
+        if !backup.restore_from(current) {
             return Err("Режим службы изменён вне DiskReview. Восстановление остановлено.".into());
         }
-        target
+        backup.before
     } else {
-        if current == Mode::Disabled {
+        let applied = service.recommendation().target;
+        if current == applied {
             return Ok(current);
         }
-        if saved.is_some_and(|mode| mode != current) {
+        if current == Mode::Disabled {
+            return Err("Служба уже отключена вне этого действия.".into());
+        }
+        if backup.is_some_and(|backup| backup.before != current || backup.applied != applied) {
             return Err("Режим службы изменён вне DiskReview.".into());
         }
+        let previous = format!("{}:{}", current.arg(), applied.arg());
         state
-            .set_preference(&key, Some(current.arg()))
+            .set_preference(&key, Some(&previous))
             .map_err(|error| error.to_string())?;
-        Mode::Disabled
+        applied
     };
     if current != target {
         if read()? != Some(current) {
@@ -316,7 +320,7 @@ mod tests {
         assert_eq!(mode.get(), Mode::Delayed);
         assert_eq!(
             state.preference("service.Spooler").unwrap().as_deref(),
-            Some("delayed-auto")
+            Some("delayed-auto:disabled")
         );
         drop(state);
         let state = crate::state::State::open_at(&db).unwrap();
@@ -332,5 +336,39 @@ mod tests {
             Mode::Delayed
         );
         assert!(state.preference("service.Spooler").unwrap().is_none());
+    }
+    #[test]
+    fn manual_change_tracks_its_target_and_legacy_restore_remains_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::State::open_at(&dir.path().join("test.sqlite3")).unwrap();
+        let mode = Cell::new(Mode::Automatic);
+        let read = || Ok(Some(mode.get()));
+        let accept = |target| {
+            mode.set(target);
+            Ok(())
+        };
+        assert_eq!(
+            edit_service(&state, Service::Search, false, read, accept).unwrap(),
+            Mode::Manual
+        );
+        assert_eq!(
+            state.preference("service.WSearch").unwrap().as_deref(),
+            Some("auto:demand")
+        );
+        mode.set(Mode::Disabled);
+        assert!(edit_service(&state, Service::Search, true, read, accept).is_err());
+        mode.set(Mode::Manual);
+        assert_eq!(
+            edit_service(&state, Service::Search, true, read, accept).unwrap(),
+            Mode::Automatic
+        );
+        state
+            .set_preference("service.Fax", Some("delayed-auto"))
+            .unwrap();
+        mode.set(Mode::Disabled);
+        assert_eq!(
+            edit_service(&state, Service::Fax, true, read, accept).unwrap(),
+            Mode::Delayed
+        );
     }
 }

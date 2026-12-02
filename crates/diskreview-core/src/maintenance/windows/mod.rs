@@ -18,6 +18,7 @@ use winreg::{RegKey, enums::*};
 
 mod components;
 mod leftovers;
+mod management;
 mod msi;
 mod service_list;
 pub(crate) use msi::valid_product;
@@ -128,6 +129,10 @@ pub fn services() -> Result<ServiceList, String> {
     service_list::read()
 }
 
+fn device_push_available() -> bool {
+    service_mode(Service::DiagTrack.key()).ok().flatten() == Some(Mode::Disabled)
+}
+
 fn service_mode(name: &str) -> Result<Option<Mode>, String> {
     let key = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(format!(r"SYSTEM\CurrentControlSet\Services\{}", name));
@@ -138,8 +143,12 @@ fn service_mode(name: &str) -> Result<Option<Mode>, String> {
     };
     let start: u32 = key.get_value("Start").map_err(|error| error.to_string())?;
     Ok(match start {
-        2 if key.get_value::<u32, _>("DelayedAutoStart").unwrap_or(0) != 0 => Some(Mode::Delayed),
-        2 => Some(Mode::Automatic),
+        2 => match key.get_value::<u32, _>("DelayedAutoStart") {
+            Ok(0) => Some(Mode::Automatic),
+            Ok(_) => Some(Mode::Delayed),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Mode::Automatic),
+            Err(error) => return Err(error.to_string()),
+        },
         3 => Some(Mode::Manual),
         4 => Some(Mode::Disabled),
         _ => None,
@@ -287,6 +296,11 @@ pub fn perform(
     let result = match action {
         Action::Service { service, restore } => {
             let _lock = ServiceLock::acquire()?;
+            if !restore && service == Service::DevicePush && !device_push_available() {
+                return Err("Сначала подтвердите отключение DiagTrack."
+                    .to_owned()
+                    .into());
+            }
             let state = State::open().map_err(|error| error.to_string())?;
             let mode = super::edit_service(
                 &state,
@@ -297,7 +311,7 @@ pub fn perform(
             )?;
             Ok(format!(
                 "{} · {}. Режим действует при следующем запуске службы.",
-                service.label(),
+                service.key(),
                 mode.label()
             ))
         }
