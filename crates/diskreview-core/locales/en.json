@@ -31,6 +31,10 @@
   "DiskReview уже открыт — показано это окно.": "Showing the existing DiskReview window.",
   "DiskReview успешно обновлён.": "DiskReview updated successfully.",
   "DiskReview\\n  diskreview\\n  diskreview --version\\n  diskreview --licenses\\n  diskreview --scan-json [--folder АБСОЛЮТНЫЙ_ПУТЬ]": "DiskReview\\n  diskreview\\n  diskreview --version\\n  diskreview --licenses\\n  diskreview --scan-json [--folder ABSOLUTE_PATH]",
+  "Обновления Windows в приложении отключены. В этой сборке нет доверенного отпечатка издателя. Загрузите выпуск вручную с GitHub.": "In-app updates are disabled on Windows. This build has no trusted publisher fingerprint. Download the release manually from GitHub.",
+  "Открыть страницу выпусков GitHub": "Open GitHub Releases",
+  "Не удалось открыть страницу выпусков GitHub.": "Could not open the GitHub Releases page.",
+  "Установка обновления завершилась с ошибкой. Предыдущая версия восстановлена.": "The update failed. The previous version has been restored.",
   "GitHub вернул неверные данные о релизе.": "GitHub returned invalid release data.",
   "GitHub не вернул стабильный выпуск DiskReview.": "GitHub did not return a stable DiskReview release.",
   "GitHub недоступен. Повторите проверку позже.": "GitHub unavailable. Check again later.",
@@ -1088,8 +1092,6 @@
   "целевой путь отсутствует": "target path is missing",
   "чтение данных Windows остановлено": "Windows data collection stopped",
   "этот ПК делится подключением или программы зависят от ICS.": "the PC shares a connection or programs depend on ICS.",
-  "Обновления Windows в приложении отключены. В этой сборке нет доверенного отпечатка издателя. Загрузите выпуск вручную с GitHub.": "In-app updates are disabled on Windows. This build has no trusted publisher fingerprint. Download the release manually from GitHub.",
-  "Открыть страницу выпусков GitHub": "Open GitHub Releases",
-  "Не удалось открыть страницу выпусков GitHub.": "Could not open the GitHub Releases page.",
-  "Установка обновления завершилась с ошибкой. Предыдущая версия восстановлена.": "The update failed. The previous version has been restored."
+  "Исходный путь исчез, а запись в корзине не подтверждена. Файл мог быть уничтожен.": "The original path disappeared and the trash entry could not be verified. The file may have been destroyed.",
+  "Объект в корзине не совпадает с исходным файлом. Проверьте оба расположения.": "The item in the trash is not the original file. Check both locations."
 }
