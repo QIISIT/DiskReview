@@ -73,7 +73,7 @@ def appimage(binary, directory, version, runtime):
         (root / (APP_ID + ".svg")).symlink_to("usr/share/icons/hicolor/scalable/apps/" + APP_ID + ".svg")
         (root / ".DirIcon").symlink_to(APP_ID + ".svg")
         image = Path(temp) / "payload"
-        subprocess.run(["mksquashfs", str(root), str(image), "-all-root", "-noappend", "-comp", "xz"], check=True)
+        subprocess.run(["mksquashfs", str(root), str(image), "-all-root", "-noappend", "-comp", "gzip"], check=True)
         with output.open("wb") as stream:
             for part in (runtime, image):
                 with part.open("rb") as source:

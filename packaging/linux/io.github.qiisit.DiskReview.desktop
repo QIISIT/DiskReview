@@ -8,4 +8,4 @@ Comment[ru]=Просмотр занятого места и перенос вы�
 Exec=diskreview
 Icon=io.github.qiisit.DiskReview
 Terminal=false
-Categories=System;Utility;
+Categories=System;
