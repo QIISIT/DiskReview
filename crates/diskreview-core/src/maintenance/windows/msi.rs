@@ -24,7 +24,7 @@ pub fn valid_product(code: &str, name: &str) -> bool {
     !name.trim().is_empty()
         && ![
             "defender",
-            crate::i18n::text("защитник"),
+            "защитник",
             "antimalware",
             "endpoint protection",
         ]
