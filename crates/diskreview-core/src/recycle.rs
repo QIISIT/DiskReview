@@ -581,7 +581,7 @@ mod tests {
 
     #[test]
     fn gio_moves_fixture_and_restores_with_desktop_backend() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::test_tempdir();
         let data = temp.path().join("data");
         let path = temp.path().join("cache-sample");
         fs::create_dir(&data).unwrap();
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn a_failed_trash_command_leaves_the_file_in_place() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::test_tempdir();
         let path = temp.path().join("cache-sample");
         fs::write(&path, b"keep").unwrap();
         let mut command = Command::new("false");
@@ -636,7 +636,7 @@ mod tests {
 
     #[test]
     fn success_requires_a_new_trashinfo_for_this_path() {
-        let temp = tempfile::tempdir().unwrap();
+        let temp = crate::platform::test_tempdir();
         let data = temp.path().join("data");
         let path = temp.path().join("cache sample");
         fs::create_dir_all(data.join("Trash/files")).unwrap();
@@ -771,7 +771,7 @@ mod windows_policy {
     #[test]
     fn registry_nuke_and_zero_capacity_keep_the_file() {
         let _lock = windows_test_lock();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let path = dir.path().join("ordinary.tmp");
         fs::write(&path, b"keep").unwrap();
 

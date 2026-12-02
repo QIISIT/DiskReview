@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn folder_sizes_include_descendants_and_stop_is_honored() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::platform::test_tempdir();
         let child = root.path().join("child");
         fs::create_dir(&child).unwrap();
         fs::write(child.join("data"), [42; 100]).unwrap();
@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn hard_link_contents_are_counted_once() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::platform::test_tempdir();
         let original = root.path().join("original");
         fs::write(&original, [42; 256]).unwrap();
         fs::hard_link(original, root.path().join("alias")).unwrap();

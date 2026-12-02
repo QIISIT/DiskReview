@@ -908,7 +908,7 @@ mod tests {
 
     #[test]
     fn classification_checks_cache_format_and_protects_personal_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let root = dir.path();
         let cache = cache_entry();
         let mut corrupt = cache.clone();
@@ -961,7 +961,7 @@ mod tests {
     fn firefox_cache_requires_matching_key_and_unpinned_metadata_at_any_age() {
         use sha1::{Digest as _, Sha1};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let root = dir.path();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1019,7 +1019,7 @@ mod tests {
 
     #[test]
     fn custom_mask_preserves_personal_files_and_requires_the_original_rule() {
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = crate::platform::test_tempdir();
         let root = fixture.path();
         fs::write(root.join("plain.log"), b"example cache data").unwrap();
         fs::write(root.join("photo.log"), b"\xff\xd8\xff\xe0photo data").unwrap();
@@ -1059,7 +1059,7 @@ mod tests {
 
     #[test]
     fn nested_cache_requires_the_same_ancestors_and_current_exclusions() {
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = crate::platform::test_tempdir();
         let root = fixture.path().join("cache");
         let first = root.join("first");
         let parent = first.join("second");
@@ -1110,7 +1110,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn nested_cache_does_not_scan_through_directory_symlinks() {
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = crate::platform::test_tempdir();
         let root = fixture.path().join("cache");
         let outside = fixture.path().join("outside");
         fs::create_dir(&root).unwrap();
@@ -1125,7 +1125,7 @@ mod tests {
 
     #[test]
     fn temp_overview_respects_depth_age_and_type() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let root = dir.path();
         fs::create_dir(root.join("subdir")).unwrap();
         write_age(&root.join("subdir").join("hidden.tmp"), b"unknown", 45);
@@ -1150,7 +1150,7 @@ mod tests {
 
     #[test]
     fn classifies_only_verified_electron_cache_entries() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let kept = dir.path().join("Cookies");
         let file = dir.path().join("0000000000000001_0");
         fs::write(&kept, b"SQLite format 3\0").unwrap();
@@ -1187,7 +1187,7 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn temp_and_deep_candidates_use_the_same_validation_on_retry() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         let root = dir.path();
         let temp = root.join("old.tmp");
         let shader = root.join("0000a91d1234ABCD.nvph");
@@ -1247,7 +1247,7 @@ mod tests {
 
     #[test]
     fn cancel_returns_partial_report() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
         for id in 0..270 {
             fs::write(dir.path().join(format!("{id}.txt")), b"sample").unwrap();
         }
@@ -1266,8 +1266,8 @@ mod tests {
     #[test]
     fn does_not_open_paths_through_symlinks_or_classify_hardlinks() {
         use std::os::unix::fs::symlink;
-        let dir = tempfile::tempdir().unwrap();
-        let other = tempfile::tempdir().unwrap();
+        let dir = crate::platform::test_tempdir();
+        let other = crate::platform::test_tempdir();
         let target = other.path().join("sample");
         write_age(&target, &cache_entry(), 42);
         symlink(&target, dir.path().join("0000000000000000_0")).unwrap();

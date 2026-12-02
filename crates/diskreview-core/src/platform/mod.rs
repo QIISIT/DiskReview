@@ -21,6 +21,19 @@ pub use os::{
     contains, directory_identity, identity, open_file, owned, owned_open, process_names, special,
 };
 
+#[cfg(test)]
+pub(crate) fn test_tempdir() -> tempfile::TempDir {
+    #[cfg(windows)]
+    windows::set_fixture_owner();
+    tempfile::tempdir().unwrap()
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn test_tempdir_in(path: &Path) -> tempfile::TempDir {
+    windows::set_fixture_owner();
+    tempfile::tempdir_in(path).unwrap()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
     Chromium,

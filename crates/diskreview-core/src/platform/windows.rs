@@ -232,6 +232,50 @@ pub(crate) fn token_info(process: HANDLE) -> Option<Vec<usize>> {
     Some(data)
 }
 
+#[cfg(test)]
+pub(super) fn set_fixture_owner() {
+    use std::sync::Once;
+    use windows_sys::Win32::Security::{
+        SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_OWNER, TOKEN_USER, TokenOwner,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    static OWNER: Once = Once::new();
+    OWNER.call_once(|| {
+        // Elevated test runners can default to the Administrators group as
+        // owner. Make new fixtures represent files created by a regular user.
+        let process = unsafe { GetCurrentProcess() };
+        let user = token_info(process).expect("read test process SID");
+        let current = unsafe { &*user.as_ptr().cast::<TOKEN_USER>() };
+        let owner = TOKEN_OWNER {
+            Owner: current.User.Sid,
+        };
+        let mut token = std::ptr::null_mut();
+        let opened = unsafe { OpenProcessToken(process, TOKEN_ADJUST_DEFAULT, &mut token) };
+        assert_ne!(
+            opened,
+            0,
+            "adjust test token: {}",
+            io::Error::last_os_error()
+        );
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        let changed = unsafe {
+            SetTokenInformation(
+                token.as_raw_handle(),
+                TokenOwner,
+                (&owner as *const TOKEN_OWNER).cast(),
+                std::mem::size_of::<TOKEN_OWNER>() as u32,
+            )
+        };
+        assert_ne!(
+            changed,
+            0,
+            "set fixture owner: {}",
+            io::Error::last_os_error()
+        );
+    });
+}
+
 pub fn directory_identity(path: &Path) -> io::Result<Identity> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES)
