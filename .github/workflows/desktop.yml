@@ -43,12 +43,22 @@ jobs:
           cargo build --release --locked --workspace --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --release --locked --workspace --target x86_64-pc-windows-msvc
+      - name: Check installer signing logic
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python -m unittest discover -s scripts -p test_sign_windows.py
       - name: Package Linux
         if: runner.os == 'Linux'
         run: python scripts/package.py
       - name: Package Windows
         if: runner.os == 'Windows'
         run: python scripts/package.py --target x86_64-pc-windows-msvc
+      - name: Sign the Windows installer
+        if: runner.os == 'Windows' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          DISKREVIEW_WINDOWS_SIGNING_PFX: ${{ secrets.DISKREVIEW_WINDOWS_SIGNING_PFX }}
+          DISKREVIEW_WINDOWS_SIGNING_PASSWORD: ${{ secrets.DISKREVIEW_WINDOWS_SIGNING_PASSWORD }}
+        run: python scripts/sign_windows.py dist
       - name: Windows single-instance smoke
         if: runner.os == 'Windows'
         shell: pwsh
