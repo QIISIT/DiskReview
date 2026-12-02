@@ -25,6 +25,7 @@ pub fn services() -> Result<ServiceList, String> {
             units.as_deref().unwrap_or_default(),
         ),
         notice: notice.map(str::to_owned),
+        management_warning: None,
     })
 }
 
@@ -61,7 +62,7 @@ fn parse_services(files: &str, units: &str) -> Vec<ServiceInfo> {
         status: "Состояние неизвестно",
         startup: "Режим неизвестен",
         changeable: None,
-        can_disable: false,
+        can_apply: false,
         saved: None,
     };
     for line in files.lines() {

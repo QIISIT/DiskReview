@@ -7,7 +7,7 @@ use crate::{EditorRow, InstallRow};
 use diskreview_core::{
     custom_rules::CustomRule,
     inventory::{self, Inventory},
-    maintenance::{self, Action, Component, Service, ServiceList},
+    maintenance::{self, Action, Component, Mode, Scenario, Service, ServiceList},
     operations::{self, Batch, Outcome},
     registry_cleanup::{self, RegistryEntry},
     scan::{self, Candidate, Category, Depth, Report, Row, Status},
@@ -140,6 +140,13 @@ struct Controller {
     _timer: Timer,
 }
 
+fn selected_service_scenario(window: &AppWindow) -> Option<Scenario> {
+    let index = usize::try_from(window.get_service_scenario())
+        .ok()?
+        .checked_sub(1)?;
+    Scenario::ALL.get(index).copied()
+}
+
 pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     let mut controller = Controller::default();
     controller.instance = Some(instance);
@@ -170,6 +177,11 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     );
     window.set_profile_index(if cfg!(target_os = "windows") { 0 } else { 1 });
     controller.refresh_exclusions(window);
+    window.set_service_scenarios(model(
+        std::iter::once("Все службы")
+            .chain(Scenario::ALL.iter().map(|scenario| scenario.label()))
+            .map(SharedString::from),
+    ));
     window.set_component_names(model(
         Component::ALL.into_iter().map(|item| item.label().into()),
     ));
@@ -1340,24 +1352,45 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
                 .ok()
                 .and_then(|index| Service::ALL.get(index))
         {
-            let label = if restore {
-                "Подтвердить восстановление"
-            } else {
-                "Подтвердить отключение"
+            let mut ctrl = app.borrow_mut();
+            let Some(list) = ctrl.services.as_ref() else {
+                return;
             };
-            app.borrow_mut().confirm(
+            let Some(row) = list.rows.iter().find(|row| row.changeable == Some(service)) else {
+                return;
+            };
+            if restore {
+                if row.saved.is_some() && ctrl.pending.is_none() {
+                    ctrl.start_maintenance(&window, Action::Service { service, restore });
+                }
+                return;
+            }
+            let recommendation = service.recommendation();
+            if !row.can_apply || selected_service_scenario(&window) != Some(recommendation.scenario)
+            {
+                return;
+            }
+            let title = format!(
+                "{} ({}) · {}",
+                row.name,
+                row.key,
+                recommendation.target.label()
+            );
+            let mut detail = recommendation.detail();
+            detail.push_str("\nРежим действует при следующем запуске службы.");
+            if let Some(warning) = list.management_warning {
+                detail.push_str("\n");
+                detail.push_str(warning);
+            }
+            let label = match recommendation.target {
+                Mode::Manual => "Подтвердить ручной запуск",
+                _ => "Подтвердить отключение",
+            };
+            ctrl.confirm(
                 &window,
                 Action::Service { service, restore },
-                format!(
-                    "{} · {}",
-                    service.label(),
-                    if restore {
-                        "вернуть исходный режим"
-                    } else {
-                        "отключить запуск"
-                    }
-                ),
-                service.effect(),
+                title,
+                &detail,
                 label,
             );
         }
@@ -2425,36 +2458,65 @@ impl Controller {
 
     fn render_services(&self, window: &AppWindow) {
         let query = window.get_service_query().trim().to_lowercase();
+        let scenario = selected_service_scenario(window);
+        window.set_service_management(
+            self.services
+                .as_ref()
+                .and_then(|list| list.management_warning)
+                .unwrap_or_default()
+                .into(),
+        );
         window.set_services(model(
             self.services
                 .iter()
                 .flat_map(|list| &list.rows)
                 .filter(|row| {
+                    scenario.is_none_or(|scenario| {
+                        row.changeable
+                            .is_some_and(|service| service.recommendation().scenario == scenario)
+                    })
+                })
+                .filter(|row| {
                     query.is_empty()
                         || row.name.to_lowercase().contains(&query)
                         || row.key.to_lowercase().contains(&query)
                 })
-                .map(|row| ServiceRow {
-                    id: row
-                        .changeable
-                        .and_then(|service| Service::ALL.iter().position(|&value| value == service))
-                        .map_or(-1, |index| index as i32),
-                    name: row.name.as_str().into(),
-                    key: row.key.as_str().into(),
-                    state: row.status.into(),
-                    mode: row.startup.into(),
-                    detail: row
-                        .changeable
-                        .map_or_else(String::new, |service| {
-                            let mut detail = service.effect().to_owned();
-                            if let Some(mode) = row.saved {
-                                detail.push_str(&format!(" Исходный режим · {}", mode.label()));
-                            }
-                            detail
-                        })
-                        .into(),
-                    can_disable: row.changeable.is_some() && row.can_disable,
-                    can_restore: row.saved.is_some(),
+                .map(|row| {
+                    let recommendation = row.changeable.map(Service::recommendation);
+                    let mut detail = String::new();
+                    let mut apply_label = "";
+                    if let Some(item) =
+                        recommendation.filter(|item| Some(item.scenario) == scenario)
+                    {
+                        detail = item.detail();
+                        apply_label = match item.target {
+                            Mode::Manual => "Настроить ручной запуск…",
+                            _ => "Отключить запуск…",
+                        };
+                    }
+                    let restore_label = row.saved.map(|mode| {
+                        if !detail.is_empty() {
+                            detail.push('\n');
+                        }
+                        detail.push_str(&format!("Исходный режим · {}", mode.label()));
+                        format!("Подтвердить возврат: {}", mode.label())
+                    });
+                    ServiceRow {
+                        id: row
+                            .changeable
+                            .and_then(|service| {
+                                Service::ALL.iter().position(|&value| value == service)
+                            })
+                            .map_or(-1, |index| index as i32),
+                        name: row.name.as_str().into(),
+                        key: row.key.as_str().into(),
+                        state: row.status.into(),
+                        mode: row.startup.into(),
+                        detail: detail.into(),
+                        apply_label: apply_label.into(),
+                        restore_label: restore_label.unwrap_or_default().into(),
+                        can_apply: row.can_apply,
+                    }
                 }),
         ));
     }
