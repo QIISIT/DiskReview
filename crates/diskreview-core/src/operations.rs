@@ -367,6 +367,13 @@ pub(crate) fn process(
                         ),
                     }
                 }
+                (Err(error), _)
+                    if error
+                        .get_ref()
+                        .is_some_and(|inner| inner.is::<crate::recycle::Unverified>()) =>
+                {
+                    (Outcome::Verify, error.to_string())
+                }
                 (Err(error), Ok(meta)) if same_entry(candidate, &meta) => {
                     (Outcome::Failed, format!("Файл остался на месте. {error}"))
                 }
@@ -374,6 +381,15 @@ pub(crate) fn process(
                     Outcome::Failed,
                     localized_format!("Файл остался на месте. {error}", error = error),
                 ),
+                (Err(_), Err(path_error))
+                    if mode == RemovalMode::Trash
+                        && path_error.kind() == io::ErrorKind::NotFound =>
+                {
+                    (
+                        Outcome::Verify,
+                        crate::recycle::Unverified::Missing.to_string(),
+                    )
+                }
                 (result, _) => (
                     Outcome::Verify,
                     localized_format!(
@@ -600,7 +616,12 @@ mod tests {
         );
         assert_eq!(batch.items[0].outcome, Outcome::Verify);
         assert_eq!(batch.moved_bytes, 0);
-        assert_eq!(state.journal().unwrap()[0].status, "verify");
+        let journal = state.journal().unwrap();
+        assert_eq!(journal[0].status, "verify");
+        assert_eq!(
+            journal[0].message,
+            crate::recycle::Unverified::Missing.to_string()
+        );
     }
 
     #[test]
