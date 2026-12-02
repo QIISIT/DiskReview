@@ -55,6 +55,8 @@ component ResultLine inherits Rectangle {
     in property <bool> enabled;
     callback picked();
     callback step(int);
+    in property <bool> keyboard-target;
+    changed keyboard-target => { if self.keyboard-target { focus.focus(); } }
     callback choose(bool);
 
     height: 54px;
@@ -186,6 +188,7 @@ export component AppWindow inherits Window {
     in-out property <color> background-choice <=> Colors.background-choice;
     in-out property <bool> dim-background <=> Colors.dim;
     out property <bool> light-surface: Colors.light-surface;
+    in property <int> keyboard-row: -1;
     in-out property <int> section: 0;
     in-out property <string> query;
     in-out property <int> filter: 0;
@@ -311,6 +314,8 @@ export component AppWindow inherits Window {
     in-out property <int> schedule-frequency;
     in-out property <string> schedule-time;
     in property <bool> schedule-saving;
+    in property <bool> schedule-auto-safe;
+    callback schedule_auto_change(bool);
     in property <bool> schedule-available;
     in property <string> schedule-status;
     callback schedule_apply(bool, int, string);
@@ -632,6 +637,7 @@ export component AppWindow inherits Window {
                                     active: root.detail-id == item.id;
                                     enabled: !root.busy;
                                     picked => { root.row_selected(item.id); }
+                                    keyboard-target: root.keyboard-row == item.id;
                                     step(delta) => {root.result_step(item.id,delta);}
                                     choose(value) => { root.mark_requested(item.id, value); }
                                 }
@@ -825,6 +831,8 @@ export component AppWindow inherits Window {
                     frequency <=> root.schedule-frequency;
                     time <=> root.schedule-time;
                     saving: root.schedule-saving;
+                    auto-safe: root.schedule-auto-safe;
+                    change-auto(on) => {root.schedule_auto_change(on);}
                     available: root.schedule-available;
                     status: root.schedule-status;
                     apply(active, frequency, time) => { root.schedule_apply(active, frequency, time); }

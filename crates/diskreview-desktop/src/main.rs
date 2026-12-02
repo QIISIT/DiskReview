@@ -39,6 +39,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         [] => launch_window(false, false)?,
         [flag] if flag == "--start-minimized" => launch_window(false, true)?,
         [flag] if flag == "--scheduled-scan" => schedule::run()?,
+        [flag, id] if flag == "--review-scheduled" => {
+            State::open()?.request_plan(
+                id.to_str()
+                    .ok_or(diskreview_core::i18n::text("Код плана недоступен"))?
+                    .parse()?,
+            )?;
+            launch_window(false, false)?;
+        }
         [flag] if flag == "--review-scheduled" => launch_window(true, false)?,
         [flag] if flag == "--help" => {
             println!(

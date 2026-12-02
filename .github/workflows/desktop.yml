@@ -160,8 +160,41 @@ jobs:
           $remove = Start-Process "$installed/Uninstall.exe" -ArgumentList "/S" -Wait -PassThru
           if ($remove.ExitCode -ne 0 -or (Test-Path "$installed/DiskReview.exe")) { throw "Uninstall failed" }
       - name: Save packages
+        if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: DiskReview-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+  debian:
+    name: Debian packages (glibc 2.28 / Debian 12)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build against Debian 10
+        run: |
+          docker build -f packaging/linux/Dockerfile -t diskreview-buster .
+          curl -fLsS https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o "$RUNNER_TEMP/runtime-x86_64"
+          docker run --rm -v "$PWD:/src" -v "$RUNNER_TEMP/runtime-x86_64:/runtime:ro" diskreview-buster \
+            python3 scripts/package.py --deb --appimage-runtime /runtime
+      - name: Install and run on Debian 12
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:bookworm-slim sh -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends /src/dist/*.deb python3 xvfb xauth dbus-x11 desktop-file-utils
+            desktop-file-validate /usr/share/applications/io.github.qiisit.DiskReview.desktop
+            python3 -m unittest discover -s scripts -p test_linux_packages.py
+            useradd -m reviewer
+            su reviewer -c "cd /tmp && /usr/bin/diskreview --version && python3 /src/tests/review.py /usr/bin/diskreview"
+            cd /tmp
+            tar xzf /src/dist/*portable.tar.gz
+            su reviewer -c "/tmp/DiskReview/start.sh --version"
+            su reviewer -c "cd /tmp && /src/dist/*.AppImage --appimage-extract-and-run --version"
+            apt-get remove -y diskreview
+            test ! -e /usr/bin/diskreview
+          '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: DiskReview-linux
           path: dist/*
           if-no-files-found: error

@@ -12,13 +12,22 @@ use diskreview_core::{
 };
 use slint::{ComponentHandle as _, Timer, TimerMode};
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{atomic::AtomicBool, mpsc};
 use std::time::Duration;
 
 pub fn connect(window: &AppWindow) {
+    window.set_schedule_auto_safe(State::open().and_then(|s| s.auto_safe()).unwrap_or(false));
+    let weak = window.as_weak();
+    window.on_schedule_auto_change(move |on| {
+        if let Some(w) = weak.upgrade() {
+            match State::open().and_then(|s| s.set_auto_safe(on)) {
+                Ok(()) => w.set_schedule_auto_safe(on),
+                Err(e) => w.set_schedule_status(e.to_string().into()),
+            }
+        }
+    });
     let saved = State::open().and_then(|state| state.schedule());
     let available = saved.is_ok();
     show(window, saved.unwrap_or_default());
@@ -148,7 +157,7 @@ fn notify_scan(
     exclusions: &[std::path::PathBuf],
     scheduled: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let report = scan::cleanup_scan(
+    let mut report = scan::cleanup_scan(
         scan::Depth::Quick,
         exclusions,
         &AtomicBool::new(false),
@@ -157,30 +166,43 @@ fn notify_scan(
     if scheduled && State::scheduled_scan_inputs()?.is_none() {
         return Ok(());
     }
-    let mut seen = HashSet::new();
-    let bytes = report
-        .rows
-        .iter()
-        .filter_map(scan::Row::candidate)
-        .filter(|candidate| seen.insert(candidate.path()))
-        .fold(0u64, |total, candidate| {
-            total.saturating_add(candidate.size())
-        });
-    let message = notification_text(bytes, report.limited).or_else(|| {
+    let mut state = State::open()?;
+    let mut moved = 0;
+    if scheduled && state.auto_safe()? {
+        let result = diskreview_core::operations::clean_scheduled(&report)?;
+        let done = result
+            .items
+            .iter()
+            .filter(|i| i.outcome == diskreview_core::operations::Outcome::Moved)
+            .map(|i| &i.path)
+            .collect::<std::collections::BTreeSet<_>>();
+        moved = done.len();
+        report.rows.retain(|r| !done.contains(&r.path));
+    }
+    let plan = scan::ReadyPlan::from_report(&report);
+    let (count, bytes, limited) = plan.summary();
+    let id = state.save_ready_plan(&plan)?;
+    let message = notification_text(count, bytes, limited).or_else(|| {
+        if moved > 0 {
+            return Some(diskreview_core::localized_format!(
+                "По расписанию перенесено в корзину: {moved}. См. журнал.",
+                moved = moved
+            ));
+        }
         (!scheduled).then(|| {
             diskreview_core::i18n::text("Быстрая проверка завершена. Файлы для очистки не найдены.")
                 .into()
         })
     });
     if let Some(message) = message {
-        platform::notify(&std::env::current_exe()?, &message)?;
+        platform::notify(&std::env::current_exe()?, &message, id)?;
     }
 
     Ok(())
 }
 
-fn notification_text(bytes: u64, limited: bool) -> Option<String> {
-    if bytes == 0 {
+fn notification_text(count: usize, bytes: u64, limited: bool) -> Option<String> {
+    if count == 0 {
         return limited.then(|| {
             diskreview_core::i18n::text(
                 "Достигнут предел проверки. Откройте DiskReview для просмотра результатов.",
@@ -195,15 +217,17 @@ fn notification_text(bytes: u64, limited: bool) -> Option<String> {
         ""
     };
     Some(diskreview_core::localized_format!(
-        "Доступно для проверки: {estimate}{amount}. Откройте результаты, чтобы выбрать файлы.",
+        "Готово к проверке: {count} файлов, {estimate}{amount}. Откройте план.",
+        count = count,
         estimate = estimate,
         amount = amount
     ))
 }
 
-fn review(exe: &Path) -> std::io::Result<()> {
+fn review(exe: &Path, id: i64) -> std::io::Result<()> {
     std::process::Command::new(exe)
         .arg("--review-scheduled")
+        .arg(id.to_string())
         .spawn()
         .map(|_| ())
 }
@@ -213,11 +237,15 @@ mod tests {
     use super::*;
     #[test]
     fn notifications_keep_small_sizes_and_distinguish_incomplete_results() {
-        let small = notification_text(53, false).unwrap();
+        let small = notification_text(1, 53, false).unwrap();
         assert!(small.contains(&crate::controller::size_text(53)));
-        assert!(notification_text(0, false).is_none());
-        assert!(notification_text(0, true).unwrap().contains("предел"));
-        assert!(notification_text(1024, true).unwrap().contains("не менее"));
+        assert!(notification_text(0, 0, false).is_none());
+        assert!(notification_text(0, 0, true).unwrap().contains("предел"));
+        assert!(
+            notification_text(2, 1024, true)
+                .unwrap()
+                .contains("не менее")
+        );
     }
 
     #[test]

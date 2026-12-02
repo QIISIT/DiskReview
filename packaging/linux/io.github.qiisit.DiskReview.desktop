@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=DiskReview
+Name[ru]=Обзор диска
+Comment=Review disk usage and move selected cache files to Trash
+Comment[ru]=Просмотр занятого места и перенос выбранного кэша в корзину
+Exec=diskreview
+Icon=io.github.qiisit.DiskReview
+Terminal=false
+Categories=System;

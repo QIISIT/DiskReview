@@ -41,13 +41,13 @@ pub(super) fn configure(exe: &Path, schedule: Schedule) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn notify(exe: &Path, message: &str) -> io::Result<()> {
+pub(super) fn notify(exe: &Path, message: &str, plan: i64) -> io::Result<()> {
     let status = powershell(include_str!("notify.ps1"))?
         .env("DISKREVIEW_MESSAGE", message)
         .status()?;
     match status.code() {
         Some(0) => Ok(()),
-        Some(2) => super::review(exe),
+        Some(2) => super::review(exe, plan),
         _ => Err(io::Error::other(diskreview_core::i18n::text(
             "Windows не показала уведомление DiskReview.",
         ))),
