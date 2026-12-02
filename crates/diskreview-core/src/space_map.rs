@@ -74,11 +74,11 @@ impl Tree {
 
 pub fn read(root: &Path, stop: &AtomicBool, mut progress: impl FnMut(usize)) -> io::Result<Tree> {
     let profile = directories::BaseDirs::new()
-        .ok_or_else(|| io::Error::other("Профиль пользователя недоступен."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Профиль пользователя недоступен.")))?;
     if !within_profile(profile.home_dir(), root) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Карта места ограничена папками текущего пользователя.",
-        ));
+        )));
     }
     read_tree(root, stop, progress)
 }
@@ -93,7 +93,9 @@ fn within_profile(profile: &Path, root: &Path) -> bool {
 fn read_tree(root: &Path, stop: &AtomicBool, mut progress: impl FnMut(usize)) -> io::Result<Tree> {
     platform::checked_directory(root)?;
     if !platform::owned(root, &fs::symlink_metadata(root)?) {
-        return Err(io::Error::other("Папка принадлежит другому пользователю."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Папка принадлежит другому пользователю.",
+        )));
     }
     let volume = platform::directory_identity(root)?.volume;
     let mut tree = Tree {
@@ -161,7 +163,7 @@ impl<F: FnMut(usize)> Walk<'_, F> {
             .and_then(|()| platform::directory_identity(path))
             .and_then(|id| {
                 if id.volume != self.volume {
-                    return Err(io::Error::other("Другой том"));
+                    return Err(io::Error::other(crate::i18n::text("Другой том")));
                 }
                 fs::read_dir(path)
             });

@@ -28,7 +28,9 @@ impl Value {
 
     pub(crate) fn write(&self, key: &RegKey) -> io::Result<()> {
         if self.name.contains('\0') {
-            return Err(io::Error::other("Недопустимое имя параметра."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Недопустимое имя параметра.",
+            )));
         }
         let name: Vec<u16> = std::ffi::OsStr::new(&self.name)
             .encode_wide()
@@ -57,18 +59,23 @@ pub(crate) fn open_path(root: &RegKey, path: &str) -> io::Result<RegKey> {
     let mut keys = None;
     for part in path.split('\\') {
         if part.is_empty() || part.contains('\0') {
-            return Err(io::Error::other("Недопустимый путь раздела."));
+            return Err(io::Error::other(crate::i18n::text(
+                "Недопустимый путь раздела.",
+            )));
         }
         keys = Some(open_physical(keys.as_ref().unwrap_or(root), part)?);
     }
-    keys.ok_or_else(|| io::Error::other("Укажите раздел реестра."))
+    keys.ok_or_else(|| io::Error::other(crate::i18n::text("Укажите раздел реестра.")))
 }
 
 pub(crate) fn backup_directory(name: &str) -> io::Result<PathBuf> {
-    let base = BaseDirs::new().ok_or_else(|| io::Error::other("Профиль Windows недоступен."))?;
+    let base = BaseDirs::new()
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Профиль Windows недоступен.")))?;
     let local = base.data_local_dir();
     if local == base.home_dir() || !platform::contains(base.home_dir(), local) {
-        return Err(io::Error::other("Локальная папка находится вне профиля."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Локальная папка находится вне профиля.",
+        )));
     }
     let path = local.join("DiskReview").join(name);
     Ok(path)
@@ -81,17 +88,17 @@ pub(crate) fn save(
 ) -> io::Result<PathBuf> {
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     if bytes.len() as u64 > max_bytes {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Слишком большой объём данных для резервной копии.",
-        ));
+        )));
     }
     let app_dir = directory
         .parent()
-        .ok_or_else(|| io::Error::other("Папка копий недоступна."))?;
+        .ok_or_else(|| io::Error::other(crate::i18n::text("Папка копий недоступна.")))?;
     platform::checked_directory(
         app_dir
             .parent()
-            .ok_or_else(|| io::Error::other("Профиль недоступен."))?,
+            .ok_or_else(|| io::Error::other(crate::i18n::text("Профиль недоступен.")))?,
     )?;
     for folder in [app_dir, directory] {
         match fs::create_dir(folder) {
@@ -120,12 +127,16 @@ pub(crate) fn read<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> io::Resu
         || meta.len() > max_bytes
         || platform::identity(&file, &meta)?.links != 1
     {
-        return Err(io::Error::other("Резервная копия недоступна."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Резервная копия недоступна.",
+        )));
     }
     let mut data = Vec::new();
     file.take(max_bytes + 1).read_to_end(&mut data)?;
     if data.len() as u64 > max_bytes {
-        return Err(io::Error::other("Резервная копия слишком велика."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Резервная копия слишком велика.",
+        )));
     }
     serde_json::from_slice(&data).map_err(io::Error::other)
 }

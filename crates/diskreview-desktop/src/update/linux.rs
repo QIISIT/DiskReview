@@ -53,10 +53,14 @@ pub fn prepare(archive: &Path, _: Package) -> io::Result<PathBuf> {
             .and_then(Path::to_str)
             .filter(|name| FILES.contains(name) || *name == ICON_LICENSE)
         else {
-            return Err(io::Error::other("в архиве есть неожиданный файл"));
+            return Err(io::Error::other(diskreview_core::i18n::text(
+                "в архиве есть неожиданный файл",
+            )));
         };
         if !entry.header().entry_type().is_file() || entry.size() > remaining {
-            return Err(io::Error::other("неверный тип или размер файла в архиве"));
+            return Err(io::Error::other(diskreview_core::i18n::text(
+                "неверный тип или размер файла в архиве",
+            )));
         }
         let path = folder.join(name);
         let mode = if name == "diskreview" || name.ends_with(".sh") {
@@ -67,7 +71,9 @@ pub fn prepare(archive: &Path, _: Package) -> io::Result<PathBuf> {
         let mut file = File::options().write(true).create_new(true).open(&path)?;
         let size = io::copy(&mut entry, &mut file)?;
         if size != entry.size() {
-            return Err(io::Error::other("неполный файл в архиве"));
+            return Err(io::Error::other(diskreview_core::i18n::text(
+                "неполный файл в архиве",
+            )));
         }
         remaining -= size;
         file.set_permissions(fs::Permissions::from_mode(mode))?;
@@ -77,7 +83,9 @@ pub fn prepare(archive: &Path, _: Package) -> io::Result<PathBuf> {
         .chain([ICON_LICENSE])
         .any(|name| !folder.join(name).is_file())
     {
-        return Err(io::Error::other("отсутствуют обязательные файлы"));
+        return Err(io::Error::other(diskreview_core::i18n::text(
+            "отсутствуют обязательные файлы",
+        )));
     }
     Ok(folder.join("install.sh"))
 }

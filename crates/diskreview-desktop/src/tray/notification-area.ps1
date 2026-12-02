@@ -12,9 +12,9 @@ $open = { [Console]::WriteLine('open') }
 $scan = { [Console]::WriteLine('scan') }
 $quit = { [Console]::WriteLine('quit') }
 $tray.add_DoubleClick($open)
-[void]$menu.Items.Add('Open DiskReview', $null, $open)
-[void]$menu.Items.Add('Run check now', $null, $scan)
-[void]$menu.Items.Add('Quit', $null, $quit)
+[void]$menu.Items.Add($env:DISKREVIEW_TRAY_OPEN, $null, $open)
+[void]$menu.Items.Add($env:DISKREVIEW_TRAY_SCAN, $null, $scan)
+[void]$menu.Items.Add($env:DISKREVIEW_TRAY_QUIT, $null, $quit)
 $timer.Interval = 500
 $timer.add_Tick({ if ($parent.HasExited) { [Windows.Forms.Application]::ExitThread() } })
 try {

@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { ComboBox, LineEdit, ListView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 import { ConfirmAction } from "system-views.slint";
@@ -27,18 +28,18 @@ export component RegistryEditor inherits VerticalLayout {
     spacing: 8px;
     HorizontalLayout {
         spacing: 6px;
-        Action { label: "К реестру"; enabled: !root.busy; clicked => { root.back(); } }
+        Action { label: Locale.text("К реестру"); enabled: !root.busy; clicked => { root.back(); } }
         branch := LineEdit {
             text: "HKCU\\Software\\DiskReview"; enabled: !root.busy;
             horizontal-stretch: 2;
         }
         query := LineEdit {
-            placeholder-text: "Имя или данные"; enabled: !root.busy;
+            placeholder-text: Locale.text("Имя или данные"); enabled: !root.busy;
             horizontal-stretch: 1;
             accepted => { if (branch.text != "" && !root.busy) { root.selected = -1; root.confirming = false; root.search(branch.text, self.text); } }
         }
         Action {
-            label: "Найти"; enabled: !root.busy && branch.text != "";
+            label: Locale.text("Найти"); enabled: !root.busy && branch.text != "";
             clicked => { root.selected = -1; root.confirming = false; root.search(branch.text, query.text); }
         }
     }
@@ -54,27 +55,27 @@ export component RegistryEditor inherits VerticalLayout {
         }
     }
     if root.entry.id >= 0 : Text {
-        text: root.entry.label + "\n" + root.entry.details + (root.entry.editable ? "" : " · Только чтение");
+        text: root.entry.label + "\n" + root.entry.details + (root.entry.editable ? "" : Locale.text(" · Только чтение"));
         color: Colors.ink; wrap: char-wrap;
     }
     HorizontalLayout {
         spacing: 6px;
         input := LineEdit {
-            placeholder-text: "Новое значение";
+            placeholder-text: Locale.text("Новое значение");
             visible: root.entry.editable;
             enabled: !root.busy && !root.confirming && root.entry.editable;
             horizontal-stretch: 1;
         }
         if root.entry.editable : Action {
-            label: "Сохранить…";
+            label: Locale.text("Сохранить…");
             enabled: !root.busy && !root.confirming && input.text != root.entry.data;
             clicked => { root.confirming = true; }
         }
     }
     if root.confirming && root.entry.editable : ConfirmAction {
-        heading: "Изменить выбранный параметр?";
-        detail: "DiskReview проверит исходное значение и сохранит резервную копию перед записью.";
-        confirm-label: "Подтвердить изменение";
+        heading: Locale.text("Изменить выбранный параметр?");
+        detail: Locale.text("DiskReview проверит исходное значение и сохранит резервную копию перед записью.");
+        confirm-label: Locale.text("Подтвердить изменение");
         enabled: !root.busy;
         confirmed => { root.write-value(root.selected, input.text); root.confirming = false; }
         cancelled => { root.confirming = false; }
@@ -83,7 +84,7 @@ export component RegistryEditor inherits VerticalLayout {
         spacing: 6px;
         backup := ComboBox { model: root.backups; enabled: !root.busy && !root.confirming; }
         Action {
-            label: "Отменить выбранное изменение";
+            label: Locale.text("Отменить выбранное изменение");
             enabled: !root.busy && !root.confirming && backup.current-index >= 0;
             clicked => { root.undo(backup.current-index); }
         }

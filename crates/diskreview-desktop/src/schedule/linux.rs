@@ -13,8 +13,8 @@ const TIMER: &str = "diskreview-scan.timer";
 const SERVICE: &str = "diskreview-scan.service";
 
 pub(super) fn configure(exe: &Path, schedule: Schedule) -> io::Result<()> {
-    let base =
-        directories::BaseDirs::new().ok_or_else(|| io::Error::other("Профиль недоступен."))?;
+    let base = directories::BaseDirs::new()
+        .ok_or_else(|| io::Error::other(diskreview_core::i18n::text("Профиль недоступен.")))?;
     let directory = base.config_dir().join("systemd/user");
     if !schedule.enabled {
         if directory.join(TIMER).try_exists()? {
@@ -35,14 +35,15 @@ pub(super) fn configure(exe: &Path, schedule: Schedule) -> io::Result<()> {
 }
 
 fn units(exe: &Path, schedule: Schedule) -> io::Result<(String, String)> {
-    let path = exe
-        .to_str()
-        .filter(|_| exe.is_absolute())
-        .ok_or_else(|| io::Error::other("Нужен абсолютный путь к DiskReview в UTF-8."))?;
+    let path = exe.to_str().filter(|_| exe.is_absolute()).ok_or_else(|| {
+        io::Error::other(diskreview_core::i18n::text(
+            "Нужен абсолютный путь к DiskReview в UTF-8.",
+        ))
+    })?;
     if path.chars().any(char::is_control) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(diskreview_core::i18n::text(
             "Путь к программе содержит управляющие символы.",
-        ));
+        )));
     }
     let quoted = path
         .replace('\\', "\\\\")
@@ -76,9 +77,9 @@ fn systemctl(args: &[&str]) -> io::Result<()> {
             return if status.success() {
                 Ok(())
             } else {
-                Err(io::Error::other(
+                Err(io::Error::other(diskreview_core::i18n::text(
                     "systemd отклонил расписание пользователя.",
-                ))
+                )))
             };
         }
         if std::time::Instant::now() >= deadline {
@@ -86,7 +87,7 @@ fn systemctl(args: &[&str]) -> io::Result<()> {
             let _ = child.wait();
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "systemd не ответил.",
+                diskreview_core::i18n::text("systemd не ответил."),
             ));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -147,7 +148,7 @@ pub(super) fn notify(exe: &Path, message: &str) -> io::Result<()> {
         "org.freedesktop.Notifications",
     )
     .map_err(io::Error::other)?;
-    let actions = ["default", "Открыть результаты"];
+    let actions = ["default", diskreview_core::i18n::text("Открыть результаты")];
     let hints: HashMap<&str, Value<'_>> = HashMap::new();
     let mut signals = notification
         .receive_signal("ActionInvoked")
@@ -158,7 +159,7 @@ pub(super) fn notify(exe: &Path, message: &str) -> io::Result<()> {
             "DiskReview",
             0u32,
             "drive-harddisk",
-            "Проверка DiskReview",
+            diskreview_core::i18n::text("Проверка DiskReview"),
             message,
             actions.as_slice(),
             hints,
@@ -193,9 +194,9 @@ pub(super) fn notify(exe: &Path, message: &str) -> io::Result<()> {
         }
         Ok(())
     } else {
-        Err(io::Error::other(
+        Err(io::Error::other(diskreview_core::i18n::text(
             "Рабочий стол не поддерживает уведомления DiskReview.",
-        ))
+        )))
     }
 }
 

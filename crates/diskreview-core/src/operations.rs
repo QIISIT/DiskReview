@@ -70,9 +70,10 @@ pub fn clean(
                 last_probe = Some(Instant::now());
             }
             match &running {
-                Ok(apps) if apps.contains(app) => {
-                    Err(format!("Закройте {app} и повторите перенос."))
-                }
+                Ok(apps) if apps.contains(app) => Err(localized_format!(
+                    "Закройте {app} и повторите перенос.",
+                    app = app
+                )),
                 Ok(_) => Ok(()),
                 Err(reason) => Err(reason.clone()),
             }
@@ -145,13 +146,15 @@ pub fn trash_personal_file(file: &PersonalFile, stop: &AtomicBool) -> Result<Bat
 fn recheck_personal(file: &PersonalFile, exclusions: &[PathBuf]) -> io::Result<()> {
     let candidate = &file.0;
     if scan::is_excluded(candidate.path(), exclusions) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(crate::i18n::text(
             "Путь защищён пользовательским исключением.",
-        ));
+        )));
     }
     let (current, personal) = scan::personal_snapshot(candidate.path())?;
     if current != *candidate || personal != file.1 {
-        return Err(io::Error::other("Файл изменился после подтверждения."));
+        return Err(io::Error::other(crate::i18n::text(
+            "Файл изменился после подтверждения.",
+        )));
     }
     Ok(())
 }
@@ -161,7 +164,7 @@ pub(crate) fn ensure_cache_apps_closed(apps: &BTreeSet<&str>) -> Result<(), Stri
     if running.is_empty() {
         return Ok(());
     }
-    Err(format!(
+    Err(localized_format!(
         "Закройте следующие приложения и повторите перенос. {}",
         running.into_iter().collect::<Vec<_>>().join(", ")
     ))
@@ -171,8 +174,12 @@ fn running_cache_apps<'a>(apps: &BTreeSet<&'a str>) -> Result<BTreeSet<&'a str>,
     if apps.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let processes = platform::process_names()
-        .map_err(|error| format!("Не удалось проверить, закрыты ли приложения. {error}"))?;
+    let processes = platform::process_names().map_err(|error| {
+        localized_format!(
+            "Не удалось проверить, закрыты ли приложения. {error}",
+            error = error
+        )
+    })?;
     Ok(apps
         .iter()
         .copied()
@@ -266,14 +273,18 @@ pub(crate) fn process(
                 (Ok(()), Err(error))
                     if error.kind() == io::ErrorKind::NotFound && scan::same_parent(candidate) =>
                 {
-                    (Outcome::Moved, "Передано системной корзине.".into())
+                    (
+                        Outcome::Moved,
+                        crate::i18n::text("Передано системной корзине.").into(),
+                    )
                 }
-                (Err(error), Ok(meta)) if same_entry(candidate, &meta) => {
-                    (Outcome::Failed, format!("Файл остался на месте. {error}"))
-                }
+                (Err(error), Ok(meta)) if same_entry(candidate, &meta) => (
+                    Outcome::Failed,
+                    localized_format!("Файл остался на месте. {error}", error = error),
+                ),
                 (result, _) => (
                     Outcome::Verify,
-                    format!(
+                    localized_format!(
                         "Проверьте исходный путь и корзину. {}",
                         result.err().map(|e| e.to_string()).unwrap_or_default()
                     ),
@@ -284,7 +295,7 @@ pub(crate) fn process(
     if let Err(error) = state.cleanup_finish(id, outcome, &message) {
         return result(
             Outcome::Verify,
-            format!("Не удалось записать итог: {error}"),
+            localized_format!("Не удалось записать итог: {error}", error = error),
         );
     }
     result(outcome, message)

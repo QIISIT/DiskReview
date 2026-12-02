@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { CheckBox } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
@@ -22,13 +23,13 @@ export component UpdateSettings inherits VerticalLayout {
             font-weight: 650;
         }
         Text {
-            text: "Источник обновлений · GitHub Releases / QIISIT/DiskReview";
+            text: Locale.text("Источник обновлений · GitHub Releases / QIISIT/DiskReview");
             color: Colors.mute;
             wrap: word-wrap;
         }
     }
     CheckBox {
-        text: "Устанавливать обновления при закрытии";
+        text: Locale.text("Устанавливать обновления при закрытии");
         checked <=> root.auto;
         enabled: root.auto-available;
         toggled => { root.toggle(self.checked); }
@@ -36,13 +37,13 @@ export component UpdateSettings inherits VerticalLayout {
     HorizontalLayout {
         spacing: 8px;
         Action {
-            label: "Проверить сейчас";
+            label: Locale.text("Проверить сейчас");
             enabled: !root.checking;
             primary: !root.installable;
             clicked => { root.check(); }
         }
         Action {
-            label: "Установить и перезапустить";
+            label: Locale.text("Установить и перезапустить");
             enabled: root.installable && !root.checking;
             primary: root.installable;
             clicked => { root.install(); }

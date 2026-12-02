@@ -25,9 +25,11 @@ pub fn connect(window: &AppWindow) {
     window.set_schedule_available(available);
     window.set_schedule_status(
         if available {
-            "Проверка запускается по местному времени. Результат открывается из уведомления."
+            diskreview_core::i18n::text(
+                "Проверка запускается по местному времени. Результат открывается из уведомления.",
+            )
         } else {
-            "Не удалось прочитать настройки расписания."
+            diskreview_core::i18n::text("Не удалось прочитать настройки расписания.")
         }
         .into(),
     );
@@ -48,9 +50,10 @@ pub fn connect(window: &AppWindow) {
             let mut running = running.borrow_mut();
             let result = match running.0.as_ref().map(mpsc::Receiver::try_recv) {
                 Some(Ok(result)) => result,
-                Some(Err(mpsc::TryRecvError::Disconnected)) => {
-                    Err("Процесс регистрации расписания прервался.".into())
-                }
+                Some(Err(mpsc::TryRecvError::Disconnected)) => Err(diskreview_core::i18n::text(
+                    "Процесс регистрации расписания прервался.",
+                )
+                .into()),
                 _ => return,
             };
             running.0 = None;
@@ -60,9 +63,9 @@ pub fn connect(window: &AppWindow) {
                     show(&window, schedule);
                     window.set_schedule_status(
                         if schedule.enabled {
-                            "Расписание включено."
+                            diskreview_core::i18n::text("Расписание включено.")
                         } else {
-                            "Расписание выключено."
+                            diskreview_core::i18n::text("Расписание выключено.")
                         }
                         .into(),
                     );
@@ -81,13 +84,16 @@ pub fn connect(window: &AppWindow) {
         }
         let Some(next) = parse(enabled, weekly == 1, time.as_str()) else {
             window.set_schedule_status(
-                "Введите местное время в формате ЧЧ:ММ, например 18:00.".into(),
+                diskreview_core::i18n::text(
+                    "Введите местное время в формате ЧЧ:ММ, например 18:00.",
+                )
+                .into(),
             );
             return;
         };
         let (send, receive) = mpsc::channel();
         window.set_schedule_saving(true);
-        window.set_schedule_status("Сохраняем расписание…".into());
+        window.set_schedule_status(diskreview_core::i18n::text("Сохраняем расписание…").into());
         worker.borrow_mut().0 = Some(receive);
         std::thread::spawn(move || {
             let _ = send.send(apply(next));
@@ -161,7 +167,10 @@ fn notify_scan(
             total.saturating_add(candidate.size())
         });
     let message = notification_text(bytes, report.limited).or_else(|| {
-        (!scheduled).then(|| "Быстрая проверка завершена. Файлы для очистки не найдены.".into())
+        (!scheduled).then(|| {
+            diskreview_core::i18n::text("Быстрая проверка завершена. Файлы для очистки не найдены.")
+                .into()
+        })
     });
     if let Some(message) = message {
         platform::notify(&std::env::current_exe()?, &message)?;
@@ -173,13 +182,22 @@ fn notify_scan(
 fn notification_text(bytes: u64, limited: bool) -> Option<String> {
     if bytes == 0 {
         return limited.then(|| {
-            "Достигнут предел проверки. Откройте DiskReview для просмотра результатов.".into()
+            diskreview_core::i18n::text(
+                "Достигнут предел проверки. Откройте DiskReview для просмотра результатов.",
+            )
+            .into()
         });
     }
     let amount = crate::controller::size_text(bytes);
-    let estimate = if limited { "не менее " } else { "" };
-    Some(format!(
-        "Доступно для проверки: {estimate}{amount}. Откройте результаты, чтобы выбрать файлы."
+    let estimate = if limited {
+        diskreview_core::i18n::text("не менее ")
+    } else {
+        ""
+    };
+    Some(diskreview_core::localized_format!(
+        "Доступно для проверки: {estimate}{amount}. Откройте результаты, чтобы выбрать файлы.",
+        estimate = estimate,
+        amount = amount
     ))
 }
 

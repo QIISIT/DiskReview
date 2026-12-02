@@ -33,8 +33,9 @@ pub fn apps(stop: &AtomicBool, result: &mut Inventory) {
                     Ok(key) => key,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(error) => {
-                        result.notes.push(format!(
-                            "Часть списка установленных приложений недоступна. {error}"
+                        result.notes.push(localized_format!(
+                            "Часть списка установленных приложений недоступна. {error}",
+                            error = error
                         ));
                         continue;
                     }
@@ -82,16 +83,22 @@ pub fn apps(stop: &AtomicBool, result: &mut Inventory) {
                     .into_iter()
                     .find(|p| p.is_absolute());
                 let detail = if activity.is_some() {
-                    "Последняя отметка запуска по UserAssist текущего пользователя."
+                    crate::i18n::text(
+                        "Последняя отметка запуска по UserAssist текущего пользователя.",
+                    )
                 } else {
-                    "Подтверждённая отметка запуска в UserAssist отсутствует."
+                    crate::i18n::text("Подтверждённая отметка запуска в UserAssist отсутствует.")
                 };
                 result.apps.push(Application {
                     name: name.clone(),
                     detail: if version.is_empty() {
                         detail.into()
                     } else {
-                        format!("Версия {version}. {detail}")
+                        localized_format!(
+                            "Версия {version}. {detail}",
+                            version = version,
+                            detail = detail
+                        )
                     },
                     activity,
                     path,
@@ -118,7 +125,7 @@ fn history(now: OffsetDateTime, notes: &mut Vec<String>) -> HashMap<String, Offs
         Ok(key) => key,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
         Err(e) => {
-            notes.push(format!("История запусков недоступна. {e}"));
+            notes.push(localized_format!("История запусков недоступна. {e}", e = e));
             return HashMap::new();
         }
     };
@@ -196,15 +203,15 @@ pub fn backups(stop: &AtomicBool, result: &mut Inventory) {
             continue;
         }
         for (name, kind) in [
-            ("WindowsImageBackup", "Образ системы"),
-            ("FileHistory", "История файлов"),
-            ("Windows.old", "Предыдущая установка"),
+            ("WindowsImageBackup", crate::i18n::text("Образ системы")),
+            ("FileHistory", crate::i18n::text("История файлов")),
+            ("Windows.old", crate::i18n::text("Предыдущая установка")),
         ] {
             let path = Path::new(&root).join(name);
             match fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.is_dir() && !crate::platform::special(&metadata) => result.backups.push(
                     Backup { name: name.into(), kind, path: Some(path),
-                        detail: "Может потребоваться для восстановления. Управляется средствами Windows.".into() }),
+                        detail: crate::i18n::text("Может потребоваться для восстановления. Управляется средствами Windows.").into() }),
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => result.notes.push(format!("{} · {error}", path.display())),
                 _ => {}
             }
@@ -229,19 +236,21 @@ pub fn backups(stop: &AtomicBool, result: &mut Inventory) {
                 result.backups.push(Backup {
                     name: point
                         .description
-                        .unwrap_or_else(|| "Точка восстановления".into()),
-                    kind: "Защита системы",
-                    detail: format!(
+                        .unwrap_or_else(|| crate::i18n::text("Точка восстановления").into()),
+                    kind: crate::i18n::text("Защита системы"),
+                    detail: localized_format!(
                         "Запись № {} · {date}. Просмотр в защите системы Windows.",
-                        point.sequence_number.unwrap_or_default()
+                        point.sequence_number.unwrap_or_default(),
+                        date = date
                     ),
                     path: None,
                 });
             }
         }
-        Err(error) if !stop.load(Ordering::Relaxed) => result
-            .notes
-            .push(format!("Список точек восстановления недоступен. {error}")),
+        Err(error) if !stop.load(Ordering::Relaxed) => result.notes.push(localized_format!(
+            "Список точек восстановления недоступен. {error}",
+            error = error
+        )),
         Err(_) => {}
     }
 }

@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { CheckBox, ComboBox, LineEdit, ListView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 import { ConfirmAction } from "system-views.slint";
@@ -28,37 +29,37 @@ export component InstallMonitor inherits VerticalLayout {
     spacing: 8px;
     HorizontalLayout {
         spacing: 6px;
-        Action { label: "К приложениям"; enabled: !root.busy; clicked => { root.back(); } }
+        Action { label: Locale.text("К приложениям"); enabled: !root.busy; clicked => { root.back(); } }
         Rectangle { horizontal-stretch: 1; }
         if !root.watching : Action {
-            label: "Наблюдать установку";
+            label: Locale.text("Наблюдать установку");
             enabled: !root.busy && (folder.text != "" || registry.text != "");
             clicked => { root.start(folder.text, registry.text, dedicated.checked); }
         }
         if root.watching : Action {
-            label: "Завершить и сравнить";
+            label: Locale.text("Завершить и сравнить");
             enabled: !root.busy; clicked => { root.finish(); }
         }
         if root.watching : Action {
-            label: "Отменить наблюдение";
+            label: Locale.text("Отменить наблюдение");
             enabled: !root.busy; clicked => { root.discard(); }
         }
     }
     if !root.watching : Text {
-        text: "Укажите папку профиля и/или ветку реестра. Запустите установщик после завершения исходной проверки.";
+        text: Locale.text("Укажите папку профиля и/или ветку реестра. Запустите установщик после завершения исходной проверки.");
         wrap: word-wrap; color: Colors.mute;
     }
     folder := LineEdit {
         enabled: !root.busy && !root.watching; visible: !root.watching;
-        placeholder-text: "Отдельная папка установки, абсолютный путь";
+        placeholder-text: Locale.text("Отдельная папка установки, абсолютный путь");
     }
     registry := LineEdit {
         enabled: !root.busy && !root.watching; visible: !root.watching;
-        placeholder-text: "Отдельная ветка реестра, например HKCU\\Software\\Example";
+        placeholder-text: Locale.text("Отдельная ветка реестра, например HKCU\\Software\\Example");
     }
     dedicated := CheckBox {
         enabled: !root.busy && !root.watching; visible: !root.watching;
-        text: "Выбранные места выделены только для этой установки";
+        text: Locale.text("Выбранные места выделены только для этой установки");
     }
     Text { text: root.status; wrap: word-wrap; color: Colors.mute; }
     ListView {
@@ -76,23 +77,23 @@ export component InstallMonitor inherits VerticalLayout {
             visible: root.backups.length > 0;
         }
         if root.backups.length > 0 : Action {
-            label: "Восстановить из копии…";
+            label: Locale.text("Восстановить из копии…");
             enabled: !root.busy && !root.watching && copies.current-index >= 0 && root.confirmation < 0;
             clicked => { root.confirmation = 1; }
         }
         Rectangle { horizontal-stretch: 1; }
         Action {
-            label: "Очистить выбранный объект…";
+            label: Locale.text("Очистить выбранный объект…");
             enabled: !root.busy && !root.watching && root.selected-row.can-clean && root.confirmation < 0;
             clicked => { root.confirmation = 0; }
         }
     }
     if root.confirmation >= 0 : ConfirmAction {
-        heading: root.confirmation == 0 ? "Очистить выбранный новый объект?" : "Восстановить параметр из копии?";
+        heading: root.confirmation == 0 ? Locale.text("Очистить выбранный новый объект?") : Locale.text("Восстановить параметр из копии?");
         detail: root.confirmation == 0 ?
-            "Файл пройдёт повторную проверку и будет отправлен в корзину. Параметр реестра будет скопирован перед очисткой." :
-            "DiskReview восстановит параметр, только если это имя всё ещё свободно.";
-        confirm-label: "Подтвердить";
+            Locale.text("Файл пройдёт повторную проверку и будет отправлен в корзину. Параметр реестра будет скопирован перед очисткой.") :
+            Locale.text("DiskReview восстановит параметр, только если это имя всё ещё свободно.");
+        confirm-label: Locale.text("Подтвердить");
         enabled: !root.busy;
         confirmed => {
             if (root.confirmation == 0) { root.clean(root.selected); }

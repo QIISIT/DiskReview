@@ -118,7 +118,7 @@ pub fn owned_open(_: &File, metadata: &Metadata) -> bool {
 pub fn directory_identity(path: &Path) -> io::Result<Identity> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_dir() || special(&meta) {
-        return Err(io::Error::other("папка изменилась"));
+        return Err(io::Error::other(crate::i18n::text("папка изменилась")));
     }
     Ok(Identity {
         volume: meta.dev(),

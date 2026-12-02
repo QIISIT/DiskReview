@@ -76,7 +76,9 @@ impl StartupUi {
         let (send, receive) = mpsc::channel();
         self.worker = Some(receive);
         window.set_startup_busy(true);
-        window.set_startup_status("Проверяем данные автозапуска…".into());
+        window.set_startup_status(
+            diskreview_core::i18n::text("Проверяем данные автозапуска…").into(),
+        );
         std::thread::spawn(move || {
             let operation = action();
             let _ = send.send((startup::scan(), operation));
@@ -89,24 +91,31 @@ impl StartupUi {
         };
         match result {
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                window.set_startup_status("Проверка автозапуска прервалась.".into())
-            }
+            Err(mpsc::TryRecvError::Disconnected) => window.set_startup_status(
+                diskreview_core::i18n::text("Проверка автозапуска прервалась.").into(),
+            ),
             Ok((report, operation)) => {
                 self.report = report;
                 self.show(window);
                 let mut status = match operation {
-                    Some(Ok(())) => "Готово. Изменение записано в Windows.".to_owned(),
-                    Some(Err(error)) => format!(
-                        "Не удалось завершить изменение. Проверьте состояние записи. {error}"
+                    Some(Ok(())) => {
+                        diskreview_core::i18n::text("Готово. Изменение записано в Windows.")
+                            .to_owned()
+                    }
+                    Some(Err(error)) => diskreview_core::localized_format!(
+                        "Не удалось завершить изменение. Проверьте состояние записи. {error}",
+                        error = error
                     ),
                     None if self.report.entries.is_empty() => {
-                        "Записи автозапуска не найдены.".into()
+                        diskreview_core::i18n::text("Записи автозапуска не найдены.").into()
                     }
-                    None => format!("Записей автозапуска: {}.", self.report.entries.len()),
+                    None => diskreview_core::localized_format!(
+                        "Записей автозапуска: {}.",
+                        self.report.entries.len()
+                    ),
                 };
                 if !self.report.notes.is_empty() {
-                    status.push_str(&format!(
+                    status.push_str(&diskreview_core::localized_format!(
                         " Часть источников недоступна. {}",
                         self.report.notes[0]
                     ));
@@ -130,9 +139,9 @@ impl StartupUi {
                 location: entry.location.as_str().into(),
                 target: entry.target.as_str().into(),
                 mode: if entry.enabled {
-                    "Включено"
+                    diskreview_core::i18n::text("Включено")
                 } else {
-                    "Выключено"
+                    diskreview_core::i18n::text("Выключено")
                 }
                 .into(),
                 can_toggle: entry.editable,
@@ -148,7 +157,7 @@ impl StartupUi {
             .map(|(id, backup)| StartupRow {
                 id: id as i32,
                 name: backup.name.as_str().into(),
-                location: "Резервная копия автозапуска".into(),
+                location: diskreview_core::i18n::text("Резервная копия автозапуска").into(),
                 target: backup.path.to_string_lossy().as_ref().into(),
                 ..Default::default()
             })

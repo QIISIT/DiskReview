@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
@@ -12,12 +13,12 @@ export component ScanSchedule inherits VerticalLayout {
 
     spacing: 15px;
     Text {
-        text: "Быстрая проверка ищет файлы и показывает уведомление. Перенос в корзину требует вашего подтверждения.";
+        text: Locale.text("Быстрая проверка ищет файлы и показывает уведомление. Перенос в корзину требует вашего подтверждения.");
         color: Colors.mute;
         wrap: word-wrap;
     }
     CheckBox {
-        text: "Проверять по расписанию";
+        text: Locale.text("Проверять по расписанию");
         checked <=> root.active;
         enabled: root.available && !root.saving;
     }
@@ -25,16 +26,16 @@ export component ScanSchedule inherits VerticalLayout {
         spacing: 12px;
         VerticalLayout {
             spacing: 4px;
-            Text { text: "Периодичность"; color: Colors.ink; }
+            Text { text: Locale.text("Периодичность"); color: Colors.ink; }
             ComboBox {
-                model: ["Каждый день", "Каждый понедельник"];
+                model: [Locale.text("Каждый день"), Locale.text("Каждый понедельник")];
                 current-index <=> root.frequency;
                 enabled: root.active && root.available && !root.saving;
             }
         }
         VerticalLayout {
             spacing: 4px;
-            Text { text: "Местное время (ЧЧ:ММ)"; color: Colors.ink; }
+            Text { text: Locale.text("Местное время (ЧЧ:ММ)"); color: Colors.ink; }
             LineEdit {
                 text <=> root.time;
                 placeholder-text: "18:00";
@@ -45,7 +46,7 @@ export component ScanSchedule inherits VerticalLayout {
     }
     HorizontalLayout {
         Action {
-            label: "Сохранить";
+            label: Locale.text("Сохранить");
             enabled: !root.saving && root.available;
             primary: true;
             clicked => { root.apply(root.active, root.frequency, root.time); }

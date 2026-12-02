@@ -6,17 +6,19 @@ pub fn services() -> Result<ServiceList, String> {
     let files = systemctl("list-unit-files");
     let units = systemctl("list-units");
     if let (Err(files), Err(units)) = (&files, &units) {
-        return Err(format!(
-            "Не удалось прочитать службы systemd. {files} {units}"
+        return Err(localized_format!(
+            "Не удалось прочитать службы systemd. {files} {units}",
+            files = files,
+            units = units
         ));
     }
     let notice = match (&files, &units) {
-        (_, Err(_)) => {
-            Some("systemd не сообщил о состоянии запущенных служб. Показаны установленные службы.")
-        }
-        (Err(_), _) => {
-            Some("Не удалось прочитать режим запуска. Показано текущее состояние служб.")
-        }
+        (_, Err(_)) => Some(crate::i18n::text(
+            "systemd не сообщил о состоянии запущенных служб. Показаны установленные службы.",
+        )),
+        (Err(_), _) => Some(crate::i18n::text(
+            "Не удалось прочитать режим запуска. Показано текущее состояние служб.",
+        )),
         _ => None,
     };
     Ok(ServiceList {
@@ -59,8 +61,8 @@ fn parse_services(files: &str, units: &str) -> Vec<ServiceInfo> {
     let new = |key: &str| ServiceInfo {
         name: key.to_owned(),
         key: key.to_owned(),
-        status: "Состояние неизвестно",
-        startup: "Режим неизвестен",
+        status: crate::i18n::text("Состояние неизвестно"),
+        startup: crate::i18n::text("Режим неизвестен"),
         changeable: None,
         can_apply: false,
         saved: None,
@@ -72,12 +74,14 @@ fn parse_services(files: &str, units: &str) -> Vec<ServiceInfo> {
         {
             let mut row = new(key);
             row.startup = match mode {
-                "enabled" | "enabled-runtime" => "Автозапуск",
-                "disabled" => "Автозапуск выключен",
-                "static" | "indirect" | "generated" | "transient" => "Запуск по зависимости",
-                "masked" | "masked-runtime" => "Заблокирован",
-                "alias" => "Псевдоним",
-                _ => "Режим неизвестен",
+                "enabled" | "enabled-runtime" => crate::i18n::text("Автозапуск"),
+                "disabled" => crate::i18n::text("Автозапуск выключен"),
+                "static" | "indirect" | "generated" | "transient" => {
+                    crate::i18n::text("Запуск по зависимости")
+                }
+                "masked" | "masked-runtime" => crate::i18n::text("Заблокирован"),
+                "alias" => crate::i18n::text("Псевдоним"),
+                _ => crate::i18n::text("Режим неизвестен"),
             };
             rows.insert(key, row);
         }
@@ -91,12 +95,12 @@ fn parse_services(files: &str, units: &str) -> Vec<ServiceInfo> {
         {
             let row = rows.entry(key).or_insert_with(|| new(key));
             row.status = match state {
-                "active" | "reloading" => "Активна",
-                "inactive" => "Остановлена",
-                "failed" => "Ошибка",
-                "activating" => "Запускается",
-                "deactivating" => "Останавливается",
-                _ => "Состояние неизвестно",
+                "active" | "reloading" => crate::i18n::text("Активна"),
+                "inactive" => crate::i18n::text("Остановлена"),
+                "failed" => crate::i18n::text("Ошибка"),
+                "activating" => crate::i18n::text("Запускается"),
+                "deactivating" => crate::i18n::text("Останавливается"),
+                _ => crate::i18n::text("Состояние неизвестно"),
             };
             let description = fields.collect::<Vec<_>>().join(" ");
             if !description.is_empty() {

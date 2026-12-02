@@ -1,3 +1,4 @@
+import { Locale } from "locale.slint";
 import { ListView, LineEdit, CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
@@ -41,12 +42,12 @@ export component InventoryView inherits VerticalLayout {
     HorizontalLayout {
         spacing: 10px;
         LineEdit {
-            placeholder-text: "Поиск по имени";
+            placeholder-text: Locale.text("Поиск по имени");
             text <=> root.query;
             edited => { root.filter-requested(); }
         }
         if root.applications : CheckBox {
-            text: "Активность старше 90 дней";
+            text: Locale.text("Активность старше 90 дней");
             checked <=> root.rare;
             toggled => { root.filter-requested(); }
         }
@@ -70,8 +71,8 @@ export component InventoryView inherits VerticalLayout {
             if root.rows.length == 0 : Text {
                 x: 12px; y: 12px; width: parent.width - 24px;
                 color: Colors.mute; wrap: word-wrap;
-                text: root.busy ? "Читаем сведения…" :
-                    root.scanned ? "По этим условиям ничего не найдено." : "Нажмите «Обновить», чтобы получить сведения.";
+                text: root.busy ? Locale.text("Читаем сведения…") :
+                    root.scanned ? Locale.text("По этим условиям ничего не найдено.") : Locale.text("Нажмите «Обновить», чтобы получить сведения.");
             }
         }
         Rectangle {
@@ -81,14 +82,14 @@ export component InventoryView inherits VerticalLayout {
             background: Colors.panel;
             VerticalLayout {
                 padding: 12px; spacing: 9px;
-                Text { text: "Сведения"; color: Colors.ink; font-weight: 700; font-size: 16px; }
+                Text { text: Locale.text("Сведения"); color: Colors.ink; font-weight: 700; font-size: 16px; }
                 if root.selected.id >= 0 : ScrollView {
                     vertical-stretch: 1; viewport-width: self.visible-width;
                     VerticalLayout {
                         width: parent.visible-width; alignment: start; spacing: 8px;
                         Text { text: root.selected.name; color: Colors.ink; font-weight: 650; wrap: char-wrap; }
                         Text {
-                            text: root.applications ? "Последняя отметка · " + root.selected.label : root.selected.label;
+                            text: root.applications ? Locale.text("Последняя отметка · ") + root.selected.label : root.selected.label;
                             color: Colors.accent; wrap: word-wrap;
                         }
                         Text { text: root.selected.detail; color: Colors.ink; wrap: word-wrap; }
@@ -96,13 +97,13 @@ export component InventoryView inherits VerticalLayout {
                     }
                 }
                 if root.selected.id >= 0 && root.selected.path != "" : Action {
-                    label: "Открыть расположение"; enabled: !root.busy; clicked => { root.open-location(); }
+                    label: Locale.text("Открыть расположение"); enabled: !root.busy; clicked => { root.open-location(); }
                 }
                 if root.native-windows && root.applications && root.selected.uninstallable : Action {
-                    label: "Удалить через MSI…"; enabled: !root.busy; clicked => { root.uninstall(); }
+                    label: Locale.text("Удалить через MSI…"); enabled: !root.busy; clicked => { root.uninstall(); }
                 }
                 if root.native-windows : Action {
-                    label: root.applications ? "Приложения Windows" : "Защита системы";
+                    label: root.applications ? Locale.text("Приложения Windows") : Locale.text("Защита системы");
                     enabled: !root.busy; clicked => { root.system-action(); }
                 }
                 if root.selected.id < 0 : Rectangle { vertical-stretch: 1; }
@@ -130,7 +131,7 @@ export component ConfirmAction inherits VerticalLayout {
     }
     HorizontalLayout {
         spacing: 8px;
-        Action { label: "Отмена"; enabled: root.enabled; clicked => { root.cancelled(); } }
+        Action { label: Locale.text("Отмена"); enabled: root.enabled; clicked => { root.cancelled(); } }
         Rectangle { horizontal-stretch: 1; }
         Action { label: root.confirm-label; enabled: root.enabled; primary: true; clicked => { root.confirmed(); } }
     }
@@ -156,15 +157,15 @@ export component WindowsSettings inherits VerticalLayout {
 
     if root.tab == 1 : VerticalLayout {
         spacing: 10px;
-        Text { text: "Если Windows Installer сообщает, что файл занят"; color: Colors.ink; font-size: 17px; font-weight: 700; wrap: word-wrap; }
+        Text { text: Locale.text("Если Windows Installer сообщает, что файл занят"); color: Colors.ink; font-size: 17px; font-weight: 700; wrap: word-wrap; }
         CheckBox {
-            text: "Запросить закрытие окна и один повтор MSI";
+            text: Locale.text("Запросить закрытие окна и один повтор MSI");
             checked <=> root.retry;
             enabled: !root.busy;
             toggled => { root.retry-changed(self.checked); }
         }
         Text {
-            text: "При подтверждённой блокировке DiskReview отправляет обычный запрос закрытия и ждёт до 25 секунд. Параметр действует со следующего удаления.";
+            text: Locale.text("При подтверждённой блокировке DiskReview отправляет обычный запрос закрытия и ждёт до 25 секунд. Параметр действует со следующего удаления.");
             color: Colors.mute; wrap: word-wrap;
         }
         Rectangle { vertical-stretch: 1; }
@@ -179,19 +180,19 @@ export component WindowsSettings inherits VerticalLayout {
         if root.component-index >= 0 && root.confirm-title == "" : VerticalLayout {
             spacing: 8px;
             Text { text: root.component-effects[root.component-index]; color: Colors.mute; wrap: word-wrap; }
-            Action { label: "Удалить выбранное приложение…"; enabled: !root.busy; clicked => { root.component-request(root.component-index); } }
+            Action { label: Locale.text("Удалить выбранное приложение…"); enabled: !root.busy; clicked => { root.component-request(root.component-index); } }
         }
-        if root.confirm-title == "" : Action { label: "Открыть установленные приложения"; enabled: !root.busy; clicked => { root.system-request(0); } }
+        if root.confirm-title == "" : Action { label: Locale.text("Открыть установленные приложения"); enabled: !root.busy; clicked => { root.system-request(0); } }
     }
     if root.tab == 4 : VerticalLayout {
         spacing: 10px;
-        Text { text: "Временные и системные файлы"; font-size: 17px; color: Colors.ink; font-weight: 700; }
+        Text { text: Locale.text("Временные и системные файлы"); font-size: 17px; color: Colors.ink; font-weight: 700; }
         Text {
-            text: "Windows рассчитает размер файлов обновлений и покажет доступные категории. Перед очисткой проверьте «Загрузки» и возможность отката к предыдущей установке.";
+            text: Locale.text("Windows рассчитает размер файлов обновлений и покажет доступные категории. Перед очисткой проверьте «Загрузки» и возможность отката к предыдущей установке.");
             color: Colors.mute; wrap: word-wrap;
         }
-        Action { label: "Файлы Центра обновления и хранилище Windows"; enabled: !root.busy; clicked => { root.system-request(2); } }
-        Action { label: "Выбрать категории в «Очистке диска»…"; enabled: !root.busy; clicked => { root.system-request(3); } }
+        Action { label: Locale.text("Файлы Центра обновления и хранилище Windows"); enabled: !root.busy; clicked => { root.system-request(2); } }
+        Action { label: Locale.text("Выбрать категории в «Очистке диска»…"); enabled: !root.busy; clicked => { root.system-request(3); } }
     }
     if root.confirm-title != "" : ConfirmAction {
         heading: root.confirm-title; detail: root.confirm-detail; confirm-label: root.confirm-label;
@@ -223,7 +224,7 @@ export component ServicesView inherits VerticalLayout {
 
     spacing: 10px;
     if !root.native-profile : Text {
-        text: "Откройте DiskReview в выбранной системе, чтобы увидеть её службы.";
+        text: Locale.text("Откройте DiskReview в выбранной системе, чтобы увидеть её службы.");
         color: Colors.mute; wrap: word-wrap;
     }
     if root.native-profile : VerticalLayout {
@@ -232,12 +233,12 @@ export component ServicesView inherits VerticalLayout {
         HorizontalLayout {
             spacing: 8px;
             LineEdit {
-                placeholder-text: "Имя или системное название";
+                placeholder-text: Locale.text("Имя или системное название");
                 text <=> root.query;
                 edited => { root.selected = -1; root.filter(); }
             }
             Action {
-                label: "Обновить";
+                label: Locale.text("Обновить");
                 enabled: !root.busy && root.confirm-title == "";
                 clicked => { root.selected = -1; root.reload(); }
             }
@@ -251,9 +252,9 @@ export component ServicesView inherits VerticalLayout {
         if root.management != "" : Text { text: root.management; color: Colors.mute; wrap: word-wrap; }
         if root.notice != "" : Text { text: root.notice; color: Colors.mute; wrap: word-wrap; }
         if root.rows.length == 0 && root.notice == "" : Text {
-            text: root.query != "" ? "По этому запросу службы не найдены."
-                  : root.scenario > 0 ? "На этом ПК нет служб для выбранного сценария."
-                  : "Службы не найдены. Нажмите «Обновить», чтобы повторить.";
+            text: root.query != "" ? Locale.text("По этому запросу службы не найдены.")
+                  : root.scenario > 0 ? Locale.text("На этом ПК нет служб для выбранного сценария.")
+                  : Locale.text("Службы не найдены. Нажмите «Обновить», чтобы повторить.");
             color: Colors.mute; wrap: word-wrap;
         }
         ListView {
