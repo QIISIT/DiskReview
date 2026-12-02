@@ -1,6 +1,6 @@
-use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use time::{Date, OffsetDateTime};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -10,7 +10,7 @@ mod windows;
 pub struct Application {
     pub name: String,
     pub detail: String,
-    pub activity: Option<DateTime<Utc>>,
+    pub activity: Option<OffsetDateTime>,
     pub path: Option<PathBuf>,
     pub(crate) msi: Option<MsiProduct>,
 }
@@ -32,14 +32,23 @@ impl Application {
 
     pub fn activity_text(&self) -> String {
         self.activity
-            .map(|date| date.format("%d.%m.%Y").to_string())
+            .map(|date| date_text(date.date()))
             .unwrap_or_else(|| "Нет данных".into())
     }
 
-    pub fn rarely_used(&self, now: DateTime<Utc>) -> bool {
+    pub fn rarely_used(&self, now: OffsetDateTime) -> bool {
         self.activity
-            .is_some_and(|date| (now - date).num_days() >= 90)
+            .is_some_and(|date| (now - date).whole_days() >= 90)
     }
+}
+
+fn date_text(date: Date) -> String {
+    format!(
+        "{:02}.{:02}.{:04}",
+        date.day(),
+        u8::from(date.month()),
+        date.year()
+    )
 }
 
 pub struct Backup {
@@ -92,4 +101,24 @@ pub fn open_location(path: &Path) -> std::io::Result<()> {
     };
     command.arg(directory).spawn()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_keeps_utc_format_and_ninety_day_threshold() {
+        let activity = OffsetDateTime::from_unix_timestamp(0).unwrap();
+        let application = Application {
+            name: String::new(),
+            detail: String::new(),
+            activity: Some(activity),
+            path: None,
+            msi: None,
+        };
+        assert_eq!(application.activity_text(), "01.01.1970");
+        assert!(application.rarely_used(activity + time::Duration::days(90)));
+        assert!(!application.rarely_used(activity + time::Duration::seconds(90 * 86_400 - 1)));
+    }
 }

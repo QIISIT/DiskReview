@@ -12,6 +12,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{SystemTime, UNIX_EPOCH};
+use time::OffsetDateTime;
 use windows_sys::Win32::Globalization::{
     CSTR_EQUAL, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringOrdinal,
 };
@@ -136,12 +137,17 @@ fn description(path: PathBuf, snapshot: &Snapshot) -> SavedSnapshot {
         .metadata()
         .and_then(|meta| meta.modified())
         .unwrap_or(UNIX_EPOCH);
-    let date = chrono::DateTime::<chrono::Utc>::from(time);
+    let date = OffsetDateTime::from(time);
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let roots = snapshot.roots.first().map_or("", String::as_str);
     let label = format!(
-        "{} UTC · {roots} · {} разд. · {name}",
-        date.format("%Y-%m-%d %H:%M:%S"),
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC · {roots} · {} разд. · {name}",
+        date.year(),
+        u8::from(date.month()),
+        date.day(),
+        date.hour(),
+        date.minute(),
+        date.second(),
         snapshot.keys.len()
     );
     SavedSnapshot { path, label }

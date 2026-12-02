@@ -1,6 +1,6 @@
 # Разработка DiskReview
 
-Нужен Rust 1.88 или новее. На Linux также нужны компилятор C, pkg-config, Fontconfig и GIO. На Windows используйте Rust с Visual C++ Build Tools и Windows SDK. Для создания установщика Windows нужен NSIS.
+Нужен Rust 1.89 или новее. На Linux также нужны компилятор C, pkg-config, Fontconfig и GIO. На Windows используйте Rust с Visual C++ Build Tools и Windows SDK. Для создания установщика Windows нужен NSIS.
 
 На Ubuntu и Debian установите зависимости сборки:
 

@@ -69,6 +69,11 @@ jobs:
           DISKREVIEW_WINDOWS_SIGNING_PASSWORD: ${{ secrets.DISKREVIEW_WINDOWS_SIGNING_PASSWORD }}
           DISKREVIEW_REQUIRE_SIGNING: ${{ vars.DISKREVIEW_REQUIRE_SIGNING }}
         run: python scripts/sign_windows.py dist
+      - name: Label unsigned Windows preview installers
+        if: runner.os == 'Windows' && (github.event_name == 'pull_request' || github.ref != 'refs/heads/main')
+        env:
+          DISKREVIEW_WINDOWS_PUBLISHER_SHA256: ''
+        run: python scripts/sign_windows.py dist
       - name: Windows single-instance smoke
         if: runner.os == 'Windows'
         shell: pwsh

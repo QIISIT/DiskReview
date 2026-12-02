@@ -520,6 +520,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bundled_sqlite_includes_the_wal_fix() {
+        assert!(rusqlite::version_number() >= 3_054_000);
+    }
+
+    #[test]
     fn state_uses_wal_and_rolling_back_a_schedule_restores_registration() {
         let dir = tempfile::tempdir().unwrap();
         let state = State::open_at(&dir.path().join("state.sqlite3")).unwrap();
