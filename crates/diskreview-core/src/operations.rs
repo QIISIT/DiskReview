@@ -210,7 +210,7 @@ fn execute(
     sources: &[Source],
     stop: &AtomicBool,
     mut progress: impl FnMut(usize, usize) -> Result<(), String>,
-    mut move_to_trash: impl FnMut(&Path) -> io::Result<()>,
+    mut move_to_trash: impl FnMut(&Candidate) -> io::Result<()>,
 ) -> Batch {
     let mut batch = Batch::default();
     let mut deferred = BTreeSet::new();
@@ -247,7 +247,7 @@ pub(crate) fn process(
     state: &mut State,
     candidate: &Candidate,
     recheck: impl FnOnce(Vec<PathBuf>) -> io::Result<()>,
-    move_to_trash: &mut impl FnMut(&Path) -> io::Result<()>,
+    move_to_trash: &mut impl FnMut(&Candidate) -> io::Result<()>,
 ) -> ItemResult {
     let result = |outcome, message| ItemResult {
         path: candidate.path.clone(),
@@ -261,7 +261,7 @@ pub(crate) fn process(
     let (outcome, message) = match recheck(exclusions) {
         Err(error) => (Outcome::Skipped, error.to_string()),
         Ok(()) => {
-            let moved = move_to_trash(&candidate.path);
+            let moved = move_to_trash(candidate);
             match (moved, fs::symlink_metadata(&candidate.path)) {
                 (Ok(()), Err(error))
                     if error.kind() == io::ErrorKind::NotFound && scan::same_parent(candidate) =>
@@ -338,7 +338,7 @@ mod tests {
             &mut state,
             &updated.0,
             |exclusions| recheck_personal(&updated, &exclusions),
-            &mut |path| fs::remove_file(path),
+            &mut |file| fs::remove_file(file.path()),
         );
         assert_eq!(removed.outcome, Outcome::Moved);
         assert!(!path.exists());
@@ -462,10 +462,10 @@ mod tests {
             &[source],
             &AtomicBool::new(false),
             |_, _| Ok(()),
-            |path| {
+            |file| {
                 let competing = State::open_at(&db).unwrap();
                 assert_eq!(competing.journal().unwrap()[0].status, "pending");
-                fs::rename(path, &dest)
+                fs::rename(file.path(), &dest)
             },
         );
         assert_eq!(batch.items[0].outcome, Outcome::Moved);
@@ -473,6 +473,25 @@ mod tests {
         let after = State::open_at(&db).unwrap().journal().unwrap();
         assert_eq!(after[0].status, "moved");
         assert!(dest.exists());
+    }
+
+    #[test]
+    fn missing_original_without_trash_proof_requires_verification() {
+        let (_dir, mut state, source, candidate) = fixture();
+        let batch = execute(
+            &mut state,
+            std::slice::from_ref(&candidate),
+            &[source],
+            &AtomicBool::new(false),
+            |_, _| Ok(()),
+            |file| {
+                fs::remove_file(file.path())?;
+                Err(io::Error::other("Запись корзины не подтверждена"))
+            },
+        );
+        assert_eq!(batch.items[0].outcome, Outcome::Verify);
+        assert_eq!(batch.moved_bytes, 0);
+        assert_eq!(state.journal().unwrap()[0].status, "verify");
     }
 
     #[test]
@@ -561,7 +580,7 @@ mod tests {
                     Ok(())
                 }
             },
-            |path| fs::remove_file(path),
+            |file| fs::remove_file(file.path()),
         );
         assert!(!batch.stopped);
         assert_eq!(
