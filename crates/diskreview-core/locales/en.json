@@ -1087,5 +1087,7 @@
   "фоновые загрузки и обмен могут замедлиться.": "background downloads and peer transfers may slow down.",
   "целевой путь отсутствует": "target path is missing",
   "чтение данных Windows остановлено": "Windows data collection stopped",
-  "этот ПК делится подключением или программы зависят от ICS.": "the PC shares a connection or programs depend on ICS."
+  "этот ПК делится подключением или программы зависят от ICS.": "the PC shares a connection or programs depend on ICS.",
+  "Исходный путь исчез, а запись в корзине не подтверждена. Файл мог быть уничтожен.": "The original path disappeared and the trash entry could not be verified. The file may have been destroyed.",
+  "Объект в корзине не совпадает с исходным файлом. Проверьте оба расположения.": "The item in the trash is not the original file. Check both locations."
 }
