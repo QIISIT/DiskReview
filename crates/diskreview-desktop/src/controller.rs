@@ -187,8 +187,10 @@ fn selected_service_scenario(window: &AppWindow) -> Option<Scenario> {
 }
 
 pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
-    let mut controller = Controller::default();
-    controller.instance = Some(instance);
+    let mut controller = Controller {
+        instance: Some(instance),
+        ..Controller::default()
+    };
     let preferences = State::open().and_then(|state| {
         let light = state.light()?;
         let retry = state.retry_msi()?;
@@ -1691,7 +1693,7 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
                 "\nРежим действует при следующем запуске службы.",
             ));
             if let Some(warning) = list.management_warning {
-                detail.push_str("\n");
+                detail.push('\n');
                 detail.push_str(warning);
             }
             let label = match recommendation.target {
@@ -2553,9 +2555,10 @@ impl Controller {
                         diskreview_core::localized_format!(
                             "{mode} · {} · источников: {sources}{}",
                             if partial {
-                                "Проверка остановлена".into()
+                                diskreview_core::i18n::text("Проверка остановлена").into()
                             } else if count == 0 {
-                                "Нет файлов, доступных для переноса".into()
+                                diskreview_core::i18n::text("Нет файлов, доступных для переноса")
+                                    .into()
                             } else {
                                 diskreview_core::localized_format!(
                                     "Готово к переносу: {count}",
@@ -2563,7 +2566,7 @@ impl Controller {
                                 )
                             },
                             if attention {
-                                " · подробности в журнале"
+                                diskreview_core::i18n::text(" · подробности в журнале")
                             } else {
                                 ""
                             },
@@ -3984,14 +3987,14 @@ pub(crate) fn raise_window(window: &AppWindow) {
 
 fn journal_text(entry: &JournalEntry) -> String {
     let caption = match entry.status.as_str() {
-        "moved" => "В корзине",
+        "moved" => diskreview_core::i18n::text("В корзине"),
         "deleted" => diskreview_core::i18n::text("Удалён безвозвратно"),
         "restored" => diskreview_core::i18n::text("Восстановлен"),
-        "skipped" => "Пропущен",
-        "failed" => "Ошибка",
-        "checked" => "Проверено",
-        "pending" | "verify" => "Проверить",
-        _ => "Запись",
+        "skipped" => diskreview_core::i18n::text("Пропущен"),
+        "failed" => diskreview_core::i18n::text("Ошибка"),
+        "checked" => diskreview_core::i18n::text("Проверено"),
+        "pending" | "verify" => diskreview_core::i18n::text("Проверить"),
+        _ => diskreview_core::i18n::text("Запись"),
     };
     let amount = entry
         .permanent_bytes
@@ -4007,7 +4010,7 @@ fn journal_text(entry: &JournalEntry) -> String {
 
 fn registry_summary(mut heading: String, notes: Vec<String>) -> String {
     for note in notes.into_iter().take(2) {
-        heading.push_str("\n");
+        heading.push('\n');
         heading.push_str(&note);
     }
     heading

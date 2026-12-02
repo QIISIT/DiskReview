@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 type Handoff = Rc<RefCell<Option<(update::Prepared, bool)>>>;
 
 enum ResultEvent {
-    Checked(Result<Option<update::Release>, String>),
+    Checked(Result<update::CheckedRelease, String>),
     Downloaded(Result<update::Prepared, String>),
 }
 
@@ -250,8 +250,15 @@ impl Updates {
             self.work = None;
             window.set_update_busy(false);
             match result {
-                ResultEvent::Checked(Ok(release)) => {
-                    self.release = release;
+                ResultEvent::Checked(Ok(checked)) => {
+                    window.set_update_checksums(slint::ModelRc::new(slint::VecModel::from(
+                        checked
+                            .checksums
+                            .into_iter()
+                            .map(|(name, digest)| format!("{name}\n{digest}").into())
+                            .collect::<Vec<_>>(),
+                    )));
+                    self.release = checked.newer;
                     let installable = self
                         .release
                         .as_ref()

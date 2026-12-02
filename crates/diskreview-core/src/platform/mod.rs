@@ -330,17 +330,46 @@ pub(crate) fn sensitive_path(path: &Path, verified_cache: bool) -> bool {
         })
 }
 
+#[cfg(target_os = "linux")]
+fn home_mount(path: &Path) -> io::Result<Option<(PathBuf, os::Mount)>> {
+    let Some(base) = BaseDirs::new() else {
+        return Ok(None);
+    };
+    let home = base.home_dir();
+    if path.starts_with(home) {
+        Ok(Some((home.to_owned(), os::mount_of(home)?)))
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn check_home_mount(path: &Path) -> io::Result<()> {
+    if let Some((_, expected)) = home_mount(path)? {
+        expected.require(os::mount_of(path)?)?;
+    }
+    Ok(())
+}
+
 pub fn checked_directory(path: &Path) -> io::Result<()> {
     if !valid_path(path) {
         return Err(io::Error::other(crate::i18n::text(
             "укажите абсолютный путь без переходов к родителю",
         )));
     }
+    #[cfg(target_os = "linux")]
+    let home = home_mount(path)?;
     let ancestors: Vec<_> = path.ancestors().collect();
     for part in ancestors.into_iter().rev() {
         // A Windows drive prefix (C:) alone is not a directory path.
         if !part.has_root() {
             continue;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some((home, expected)) = &home
+            && part.starts_with(home)
+        {
+            expected.require(os::mount_of(part)?)?;
         }
         let metadata = fs::symlink_metadata(part)?;
         if !metadata.is_dir() || special(&metadata) {

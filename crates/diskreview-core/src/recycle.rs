@@ -617,8 +617,10 @@ fn windows_info(bytes: &[u8]) -> Option<(u64, Vec<u16>)> {
         _ => return None,
     };
     let path: Vec<_> = encoded
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     let end = path.iter().position(|&unit| unit == 0)?;
     if end == 0 || path[end..].iter().any(|&unit| unit != 0) {

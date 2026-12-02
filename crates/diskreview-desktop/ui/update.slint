@@ -1,10 +1,11 @@
 import { Locale } from "locale.slint";
-import { CheckBox } from "std-widgets.slint";
+import { CheckBox, TextEdit } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
 export component UpdateSettings inherits VerticalLayout {
     in property <string> version;
     in property <string> status;
+    in property <[string]> checksums;
     in property <string> disabled-message;
     callback open-releases();
     in-out property <bool> auto;
@@ -73,6 +74,12 @@ export component UpdateSettings inherits VerticalLayout {
             padding: 14px;
             Text { text: root.status; color: Colors.ink; wrap: word-wrap; }
         }
+    }
+    if root.checksums.length > 0 : Text {
+        text: Locale.text("Опубликованные SHA-256"); color: Colors.ink; font-weight: 650;
+    }
+    for checksum in root.checksums : TextEdit {
+        text: checksum; read-only: true; wrap: char-wrap; height: 47px;
     }
     Rectangle { vertical-stretch: 1; }
 }

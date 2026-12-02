@@ -1,9 +1,8 @@
 //! Only the Windows servicing tools decide which system files can be removed.
-use super::{run_elevated, system_command, system_dir, system_settings};
+use super::{run_after_restore_point, system_dir, system_settings};
 use crate::platform;
 use std::{
     collections::HashSet,
-    ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -50,7 +49,7 @@ impl Source {
                 "Windows покажет файлы обновлений, которые можно освободить. Удалённые загрузки могут понадобиться повторно.",
             ),
             Self::Delivery => crate::i18n::text(
-                "В системной очистке выберите только «Файлы оптимизации доставки». Уже загруженные данные могут понадобиться повторно.",
+                "Будет очищен только кэш оптимизации доставки. Уже загруженные данные могут понадобиться повторно.",
             ),
         }
     }
@@ -178,15 +177,27 @@ pub fn apply(source: Source) -> Result<String, String> {
             )
             .into());
         }
-        let exe = system_dir().map_err(|e| e.to_string())?.join("Dism.exe");
-        return match run_elevated(&exe, OsStr::new(DISM_ARGS))? {
+        let script = format!(
+            "& (Join-Path ([Environment]::SystemDirectory) 'Dism.exe') {DISM_ARGS}\nexit $LASTEXITCODE"
+        );
+        return match run_after_restore_point(&script)? {
             0 => Ok(crate::i18n::text("DISM завершил очистку.").into()),
             3010 => Ok(crate::i18n::text("DISM завершил очистку. Требуется перезагрузка.").into()),
             code => Err(localized_format!("DISM вернул код {code}.", code = code)),
         };
     }
     if source == Source::Delivery {
-        return system_command(Path::new("cleanmgr.exe"), None);
+        let script = format!(
+            "{}\nexit (Invoke-DiskReviewDeliveryCleanup)",
+            include_str!("scripts/delivery-cleanup.ps1")
+        );
+        return match run_after_restore_point(&script)? {
+            0 => Ok(crate::i18n::text("Очистка кэша оптимизации доставки завершена.").into()),
+            code => Err(localized_format!(
+                "Очистка кэша оптимизации доставки вернула код {code}.",
+                code = code
+            )),
+        };
     }
     system_settings("ms-settings:storagesense")
 }

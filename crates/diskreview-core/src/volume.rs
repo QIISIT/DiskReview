@@ -19,13 +19,11 @@ fn usage(path: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     let stat = unsafe { stat.assume_init() };
-    let blocks = stat.f_blocks as u64;
-    let unit = stat.f_frsize as u64;
+    let unit = u128::from(stat.f_frsize);
+    let bytes = |blocks| u64::try_from(u128::from(blocks) * unit).unwrap_or(u64::MAX);
     Ok((
-        blocks
-            .saturating_sub(stat.f_bfree as u64)
-            .saturating_mul(unit),
-        blocks.saturating_mul(unit),
+        bytes(stat.f_blocks.saturating_sub(stat.f_bfree)),
+        bytes(stat.f_blocks),
     ))
 }
 
