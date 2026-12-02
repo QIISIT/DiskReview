@@ -89,7 +89,6 @@ pub struct Candidate {
     pub(crate) browser: Option<&'static str>,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct FileStamp {
     identity: (u64, u64, u64),
@@ -99,7 +98,6 @@ pub(crate) struct FileStamp {
 }
 
 impl Candidate {
-    #[cfg(windows)]
     pub(crate) fn stamp(&self) -> FileStamp {
         FileStamp {
             identity: (
@@ -137,6 +135,60 @@ pub struct Report {
     pub skipped_entries: usize,
     pub stopped: bool,
     pub limited: bool,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct ReadyPlan {
+    files: std::collections::BTreeMap<PathBuf, FileStamp>,
+    limited: bool,
+}
+impl ReadyPlan {
+    pub fn from_report(report: &Report) -> Self {
+        Self {
+            limited: report.limited || report.stopped,
+            files: report
+                .rows
+                .iter()
+                .filter_map(Row::candidate)
+                .filter(|c| c.path().to_str().is_some())
+                .map(|c| (c.path.clone(), c.stamp()))
+                .collect(),
+        }
+    }
+    pub fn summary(&self) -> (usize, u64, bool) {
+        (
+            self.files.len(),
+            self.files
+                .values()
+                .fold(0u64, |n, s| n.saturating_add(s.size)),
+            self.limited,
+        )
+    }
+    pub fn review(self, mut fresh: Report) -> Report {
+        let mut saved = self.files;
+        fresh.rows.retain(|r| {
+            r.candidate()
+                .is_some_and(|c| saved.get(c.path()) == Some(&c.stamp()))
+        });
+        for row in &fresh.rows {
+            saved.remove(&row.path);
+        }
+        for (path, stamp) in saved {
+            fresh.rows.push(Row {
+                path,
+                source: "План проверки",
+                category: Category::Other,
+                size: stamp.size,
+                status: Status::Skipped,
+                reason: "Файл исчез, изменился или больше не подходит под правила.".into(),
+                rule: None,
+                candidate: None,
+                manual: true,
+            });
+        }
+        fresh.limited |= self.limited;
+        fresh
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1146,6 +1198,30 @@ mod tests {
         assert_eq!(status(&report, "hidden.tmp"), expected);
         assert_eq!(status(&report, "photo.tmp"), Status::Protected);
         assert_eq!(status(&report, "notes.docx.tmp"), Status::Protected);
+    }
+
+    #[test]
+    fn saved_plan_refuses_replacements_and_ignores_new_files() {
+        let dir = crate::platform::test_tempdir();
+        let file = dir.path().join("0000000000000001_0");
+        fs::write(&file, cache_entry()).unwrap();
+        let current = || {
+            review(
+                dir.path(),
+                SourceKind::ChromiumApp,
+                &[],
+                &AtomicBool::new(false),
+            )
+        };
+        let plan = ReadyPlan::from_report(&current());
+        assert_eq!(plan.summary().0, 1);
+        fs::rename(&file, dir.path().join("saved-old")).unwrap();
+        fs::write(&file, cache_entry()).unwrap();
+        fs::write(dir.path().join("0000000000000002_0"), cache_entry()).unwrap();
+        let ready = plan.review(current());
+        assert_eq!(ready.rows.len(), 1);
+        assert_eq!(ready.rows[0].path, file);
+        assert!(ready.rows[0].candidate().is_none());
     }
 
     #[test]
