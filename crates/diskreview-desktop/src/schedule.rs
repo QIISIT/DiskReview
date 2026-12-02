@@ -130,13 +130,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let Some(exclusions) = State::scheduled_scan_inputs()? else {
         return Ok(());
     };
+    notify_scan(&exclusions, true)
+}
+
+pub(crate) fn run_on_demand() -> Result<(), String> {
+    let exclusions = State::read_saved_exclusions().map_err(|error| error.to_string())?;
+    notify_scan(&exclusions, false).map_err(|error| error.to_string())
+}
+
+fn notify_scan(
+    exclusions: &[std::path::PathBuf],
+    scheduled: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let report = scan::cleanup_scan(
         scan::Depth::Quick,
-        &exclusions,
+        exclusions,
         &AtomicBool::new(false),
         |_, _| {},
     );
-    if State::scheduled_scan_inputs()?.is_none() {
+    if scheduled && State::scheduled_scan_inputs()?.is_none() {
         return Ok(());
     }
     let mut seen = HashSet::new();
@@ -148,7 +160,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .fold(0u64, |total, candidate| {
             total.saturating_add(candidate.size())
         });
-    if let Some(message) = notification_text(bytes, report.limited) {
+    let message = notification_text(bytes, report.limited).or_else(|| {
+        (!scheduled).then(|| "Быстрая проверка завершена. Файлы для очистки не найдены.".into())
+    });
+    if let Some(message) = message {
         platform::notify(&std::env::current_exe()?, &message)?;
     }
 
