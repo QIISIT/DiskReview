@@ -681,6 +681,27 @@ pub(crate) fn personal_snapshot(path: &Path) -> io::Result<(Candidate, bool)> {
     ))
 }
 
+/// Validate the exact reviewed object inside the recycle backend, after its setup.
+pub(crate) fn checked_for_recycle(candidate: &Candidate) -> io::Result<fs::File> {
+    if !same_parent(candidate) {
+        return Err(io::Error::other(
+            "Расположение файла изменилось после проверки.",
+        ));
+    }
+    let file = platform::open_file(candidate.path())?;
+    let opened = file.metadata()?;
+    if !opened.is_file()
+        || platform::special(&opened)
+        || !platform::owned(&opened)
+        || platform::identity(&file, &opened)? != candidate.identity
+        || opened.len() != candidate.size()
+        || opened.modified()? != candidate.modified
+    {
+        return Err(io::Error::other("Файл изменился после проверки."));
+    }
+    Ok(file)
+}
+
 pub(crate) fn same_parent(candidate: &Candidate) -> bool {
     candidate.path.parent().is_some_and(|parent| {
         directory_chain(&candidate.root, parent)
