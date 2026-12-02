@@ -21,6 +21,7 @@ mod leftovers;
 mod management;
 mod msi;
 mod service_list;
+pub mod update_leftovers;
 pub(crate) use msi::valid_product;
 
 pub fn wide(text: &OsStr) -> Vec<u16> {

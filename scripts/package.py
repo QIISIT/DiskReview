@@ -116,6 +116,8 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     parser.add_argument("--makensis", help="path to the NSIS compiler")
     parser.add_argument("--no-build", action="store_true", help="package an existing release build")
+    parser.add_argument("--deb", action="store_true", help="also build the glibc 2.28 Debian package")
+    parser.add_argument("--appimage-runtime", type=Path, help="pinned x86-64 AppImage type-2 runtime")
     args = parser.parse_args()
     if args.target:
         system = "Windows" if "-windows-" in args.target else "Linux" if "-linux-" in args.target else None
@@ -152,6 +154,15 @@ def main():
         path = args.output / f"{prefix}-portable.tar.gz"
         linux_portable(binary, path)
         packages = [path]
+        if args.deb or args.appimage_runtime:
+            import linux_packages
+            required = linux_packages.maximum_glibc(binary)
+            if required > (2, 28):
+                parser.error("binary needs glibc " + ".".join(map(str, required)) + "; build on Debian 10")
+            if args.deb:
+                packages.append(linux_packages.deb(binary, args.output, app_version))
+            if args.appimage_runtime:
+                packages.append(linux_packages.appimage(binary, args.output, app_version, args.appimage_runtime))
     for path in packages:
         write_checksum(path)
 

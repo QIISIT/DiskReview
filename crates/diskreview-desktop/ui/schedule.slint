@@ -1,10 +1,15 @@
 import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { Action, Colors } from "shell.slint";
 
+import { ConfirmAction } from "system-views.slint";
+
 export component ScanSchedule inherits VerticalLayout {
     in-out property <bool> active;
     in-out property <int> frequency;
     in-out property <string> time;
+    in property <bool> auto-safe;
+    property <bool> confirm-auto;
+    callback change-auto(bool);
     in property <bool> saving;
     in property <bool> available;
     in property <string> status;
@@ -51,6 +56,17 @@ export component ScanSchedule inherits VerticalLayout {
             clicked => { root.apply(root.active, root.frequency, root.time); }
         }
         Rectangle { horizontal-stretch: 1; }
+    }
+    Action {
+        label: root.auto-safe ? "Отключить автоочистку безопасных категорий" : "Включить автоочистку безопасных категорий…";
+        enabled: root.available && !root.saving && !root.confirm-auto;
+        clicked => { if(root.auto-safe) {root.change-auto(false);} else {root.confirm-auto=true;} }
+    }
+    if root.confirm-auto : ConfirmAction {
+        heading: "Разрешить перенос по расписанию?";
+        detail: "При каждом запуске расписания DiskReview сможет переносить распознанный временный кэш и временные файлы в корзину. Пути сохраняются в журнале. Разрешение действует до отключения.";
+        confirm-label: "Разрешить по расписанию"; enabled: !root.saving;
+        confirmed => {root.confirm-auto=false;root.change-auto(true);} cancelled => {root.confirm-auto=false;}
     }
     Text { text: root.status; color: Colors.ink; wrap: word-wrap; }
     Rectangle { vertical-stretch: 1; }
