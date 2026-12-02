@@ -31,7 +31,10 @@ pub(crate) struct RegistryPath {
 
 impl RegistryPath {
     pub(crate) fn parse(input: &str) -> io::Result<Self> {
-        let (hive, subkey) = input.trim().split_once('\\').ok_or_else(invalid_path)?;
+        let (hive, subkey) = input
+            .trim_start()
+            .split_once('\\')
+            .ok_or_else(invalid_path)?;
         let hive = match hive.to_ascii_uppercase().as_str() {
             "HKCU" | "HKEY_CURRENT_USER" => "HKCU",
             "HKLM" | "HKEY_LOCAL_MACHINE" => "HKLM",

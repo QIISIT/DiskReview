@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use crate::EditorRow;
 use crate::{
     AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, PlanRow,
     RegistryRow, ServiceRow, SystemRow,
@@ -12,7 +14,7 @@ use diskreview_core::{
     state::{Appearance, JournalDecision, JournalEntry, State},
 };
 #[cfg(windows)]
-use diskreview_core::{privacy, registry_snapshot as snapshots};
+use diskreview_core::{privacy, registry_editor as editor, registry_snapshot as snapshots};
 use slint::{Color, ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +45,10 @@ enum Event {
     SnapshotsCompared(Result<snapshots::Difference, String>),
     #[cfg(windows)]
     SnapshotExported(Result<(), String>),
+    #[cfg(windows)]
+    EditorSearched(Result<editor::Matches, String>),
+    #[cfg(windows)]
+    EditorBackups(Result<Vec<editor::Backup>, String>, String),
     RegistryApplied(Result<String, String>, RegistryScan),
     InventoryUpdated(Inventory),
     Services(Result<ServiceList, String>),
@@ -85,6 +91,10 @@ struct Controller {
     snapshots: Vec<snapshots::SavedSnapshot>,
     #[cfg(windows)]
     snapshot_diff: Option<Arc<snapshots::Difference>>,
+    #[cfg(windows)]
+    editor_entries: Vec<editor::Entry>,
+    #[cfg(windows)]
+    editor_backups: Vec<editor::Backup>,
     pending: Option<Action>,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
@@ -315,6 +325,21 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 6 | 7 => controller.refresh_inventory(&window),
                 9 => controller.refresh_registry(&window),
                 #[cfg(windows)]
+                13 if controller.job.is_none() => {
+                    controller.clear_editor(&window);
+                    controller.launch(
+                        &window,
+                        "Загружаем копии реестра…",
+                        |_, _| {
+                            Event::EditorBackups(
+                                editor::backups(),
+                                "Введите путь раздела и запрос.".into(),
+                            )
+                        },
+                    );
+                    window.set_cancelable(false);
+                }
+                #[cfg(windows)]
                 12 if controller.job.is_none() => {
                     controller.clear_snapshot_diff(&window);
                     controller.launch(&window, "Загружаем снимки…", |_, _| {
@@ -379,6 +404,8 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     bind_privacy(window, &shared);
     #[cfg(windows)]
     bind_snapshots(window, &shared);
+    #[cfg(windows)]
+    bind_editor(window, &shared);
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -808,6 +835,76 @@ fn bind_snapshots(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
     });
 }
 
+#[cfg(windows)]
+fn bind_editor(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_editor_search(move |branch, query| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 13 || !window.get_native_windows() {
+            return;
+        }
+        controller.clear_editor(&window);
+        let branch = branch.to_string();
+        let query = query.to_string();
+        controller.launch(
+            &window,
+            "Ищем параметры в выбранном разделе…",
+            move |stop, _| Event::EditorSearched(editor::search(&branch, &query, stop)),
+        );
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_editor_write(move |id, input| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 13 {
+            return;
+        }
+        let Some(entry) = controller.editor_entries.get(id as usize).cloned() else {
+            return;
+        };
+        controller.clear_editor(&window);
+        let input = input.to_string();
+        controller.launch(
+            &window,
+            "Сохраняем копию и изменение…",
+            move |_, _| {
+                let message = editor::write(&entry, &input)
+                    .map(|()| "Значение изменено.".to_owned())
+                    .unwrap_or_else(|error| error);
+                Event::EditorBackups(editor::backups(), message)
+            },
+        );
+        window.set_cancelable(false);
+    });
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_editor_undo(move |id| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 13 {
+            return;
+        }
+        let Some(backup) = controller.editor_backups.get(id as usize).cloned() else {
+            return;
+        };
+        controller.clear_editor(&window);
+        controller.launch(
+            &window,
+            "Восстанавливаем прежнее значение…",
+            move |_, _| {
+                let message = editor::undo(&backup)
+                    .map(|()| "Прежнее значение восстановлено.".to_owned())
+                    .unwrap_or_else(|error| error);
+                Event::EditorBackups(editor::backups(), message)
+            },
+        );
+        window.set_cancelable(false);
+    });
+}
+
 fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
     let app = shared.clone();
     let weak = window.as_weak();
@@ -1160,6 +1257,13 @@ impl Controller {
         self.snapshot_diff = None;
         window.set_snapshot_lines(ModelRc::default());
         window.set_snapshot_has_diff(false);
+    }
+
+    #[cfg(windows)]
+    fn clear_editor(&mut self, window: &AppWindow) {
+        self.editor_entries.clear();
+        window.set_editor_selected(-1);
+        window.set_editor_entries(ModelRc::default());
     }
 
     fn apply_registry(&mut self, window: &AppWindow, backup_index: i32) {
@@ -1646,6 +1750,58 @@ impl Controller {
                         .map(|()| "Файл сохранён.".to_owned())
                         .unwrap_or_else(|error| error);
                     window.set_snapshot_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::EditorSearched(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(result) => {
+                            self.editor_entries = result.entries;
+                            window.set_editor_entries(model(
+                                self.editor_entries.iter().enumerate().map(|(id, entry)| {
+                                    let data = entry.editable_text();
+                                    EditorRow {
+                                        id: id as i32,
+                                        label: entry.label().into(),
+                                        details: entry.details().into(),
+                                        editable: data.is_some(),
+                                        data: data.unwrap_or_default().into(),
+                                    }
+                                }),
+                            ));
+                            let limit = if result.limited {
+                                " Показаны первые результаты. Уточните запрос."
+                            } else {
+                                ""
+                            };
+                            format!("Результатов: {}.{limit}", self.editor_entries.len())
+                        }
+                        Err(error) => error,
+                    };
+                    window.set_editor_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::EditorBackups(result, mut status)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    self.editor_backups = match result {
+                        Ok(backups) => backups,
+                        Err(error) => {
+                            status.push_str(&format!(" Список копий недоступен. {error}"));
+                            Vec::new()
+                        }
+                    };
+                    window.set_editor_backups(model(
+                        self.editor_backups
+                            .iter()
+                            .map(|backup| backup.label.as_str().into()),
+                    ));
+                    window.set_editor_status(status.as_str().into());
                     window.set_status(status.into());
                     return;
                 }
