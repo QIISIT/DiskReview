@@ -42,6 +42,15 @@ struct Backup {
 }
 
 pub fn scan() -> Result<Vec<RegistryEntry>, String> {
+    scan_with_stop(&std::sync::atomic::AtomicBool::new(false))
+}
+
+pub fn scan_with_stop(stop: &std::sync::atomic::AtomicBool) -> Result<Vec<RegistryEntry>, String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let cancelled = || crate::i18n::text("Операция остановлена.").to_string();
+    if stop.load(Relaxed) {
+        return Err(cancelled());
+    }
     let (paths, _) = locations()?;
     let registry = RegistryRoots::current().map_err(|error| error.to_string())?;
     let mut entries = Vec::new();
@@ -55,6 +64,7 @@ pub fn scan() -> Result<Vec<RegistryEntry>, String> {
         if let Some(root) = root {
             entries.extend(
                 root.enum_keys()
+                    .take_while(|_| !stop.load(Relaxed))
                     .take(8192)
                     .filter_map(Result::ok)
                     .filter_map(|name| {
@@ -67,8 +77,11 @@ pub fn scan() -> Result<Vec<RegistryEntry>, String> {
     }
     entries
         .sort_by_cached_key(|entry| (entry.uninstall.is_some(), entry.name.to_ascii_lowercase()));
-    references::scan(&paths, &mut entries);
-    entries.extend(machine::scan());
+    references::scan(&paths, &mut entries, stop);
+    entries.extend(machine::scan(stop));
+    if stop.load(Relaxed) {
+        return Err(cancelled());
+    }
     Ok(entries)
 }
 
@@ -743,6 +756,11 @@ mod tests {
         fn drop(&mut self) {
             let _ = HKCU.delete_subkey_all(&self.tree);
         }
+    }
+
+    #[test]
+    fn cancelled_registry_scan_never_returns_actionable_entries() {
+        assert!(super::scan_with_stop(&std::sync::atomic::AtomicBool::new(true)).is_err());
     }
 
     #[test]

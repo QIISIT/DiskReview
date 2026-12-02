@@ -1,0 +1,41 @@
+name: Navigation screenshots
+on:
+  pull_request:
+    paths:
+      - 'crates/diskreview-desktop/ui/navigation.slint'
+      - 'scripts/ui-capture/**'
+      - '.github/workflows/navigation-previews.yml'
+permissions:
+  contents: read
+jobs:
+  capture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    env:
+      BASE_REVISION: ${{ github.event.pull_request.base.sha }}
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - run: rustup update stable --no-self-update
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-x11-0 libxcb-shape0 libxcb-xfixes0 xvfb xauth dbus-x11
+          dbus-run-session -- xvfb-run -a python3 scripts/ui-capture/capture.py "$BASE_REVISION" before previews/before
+          dbus-run-session -- xvfb-run -a python3 scripts/ui-capture/capture.py HEAD after previews/after
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python scripts/ui-capture/capture.py $env:BASE_REVISION before previews/before
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/ui-capture/capture.py HEAD after previews/after
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: navigation-${{ runner.os }}
+          path: previews/**/*.png
+          if-no-files-found: error

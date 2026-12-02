@@ -5,6 +5,8 @@
 
 mod controller;
 mod instance;
+#[cfg(windows)]
+mod restore_history;
 mod schedule;
 mod session;
 #[cfg(windows)]

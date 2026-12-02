@@ -1,0 +1,52 @@
+import { Locale } from "locale.slint";
+export global Navigation {
+    public pure function group(page: int) -> int {
+        page == 2 || page == 5 || page == 15 || page == 18 || page == 21 ? 1 :
+            page == 12 || page == 13 ? 9 :
+            page == 17 ? 16 :
+            page == 10 || page == 14 || page == 19 || page == 20 ? 6 :
+            page == 7 || page == 22 ? 4 : page;
+    }
+    public pure function label(page: int) -> string {
+        group(page) == 0 ? Locale.text("Обзор") :
+            group(page) == 1 ? Locale.text("Очистка") :
+            group(page) == 9 ? Locale.text("Реестр") :
+            group(page) == 16 ? Locale.text("Автозапуск и службы") :
+            group(page) == 6 ? Locale.text("Программы") :
+            group(page) == 8 ? Locale.text("Карта диска") :
+            group(page) == 11 ? Locale.text("Следы активности") :
+            group(page) == 4 ? Locale.text("История и восстановление") : Locale.text("Настройки");
+    }
+    public pure function description(page: int) -> string {
+        group(page) == 0 ? Locale.text("Занятое место на диске профиля, последняя проверка и готовый план.") :
+            group(page) == 1 ? Locale.text("Проверьте категории и файлы перед применением плана.") :
+            group(page) == 9 ? Locale.text("Проверьте записи, сравните снимки или найдите значение.") :
+            group(page) == 16 ? Locale.text("Просмотрите службы и программы, запускаемые при входе.") :
+            group(page) == 6 ? Locale.text("Просмотрите приложения, результаты удаления и наблюдения установки.") :
+            group(page) == 8 ? Locale.text("Выберите папку профиля, чтобы сравнить размеры и открыть её содержимое.") :
+            group(page) == 11 ? Locale.text("Выберите категории истории и проверьте последствия очистки.") :
+            group(page) == 4 ? Locale.text("Проверьте результаты операций, откройте корзину или выберите резервную копию.") : Locale.text("Язык, оформление, фоновые проверки и защита файлов.");
+    }
+    public pure function labels(page: int, windows: bool) -> [string] {
+        group(page) == 1 && !windows ? [Locale.text("Категории и файлы"), Locale.text("Личные файлы"), Locale.text("Свои правила")] :
+            group(page) == 1 ? [Locale.text("Категории и файлы"), Locale.text("Личные файлы"), Locale.text("Свои правила"), Locale.text("Обновления Windows"), Locale.text("Системная очистка Windows")] :
+            group(page) == 9 && !windows ? [] :
+            group(page) == 9 ? [Locale.text("Категории реестра"), Locale.text("Снимки и сравнение"), Locale.text("Редактор и поиск")] :
+            group(page) == 16 && !windows ? [Locale.text("Службы")] :
+            group(page) == 16 ? [Locale.text("Службы"), Locale.text("Автозапуск Windows")] :
+            group(page) == 6 && !windows ? [Locale.text("Установленные программы")] :
+            group(page) == 6 ? [Locale.text("Установленные программы"), Locale.text("Наблюдение установки"), Locale.text("Остатки последнего удаления"), Locale.text("Компоненты Windows"), Locale.text("Параметры Windows Installer")] :
+            group(page) == 4 && windows ? [Locale.text("Журнал операций"), Locale.text("Резервные копии"), Locale.text("Восстановить из копии")] : group(page) == 4 ? [Locale.text("Журнал операций"), Locale.text("Резервные копии")] : [];
+    }
+    public pure function pages(page: int, windows: bool) -> [float] {
+        group(page) == 1 && !windows ? [1, 2, 18] :
+            group(page) == 1 ? [1, 2, 18, 15, 21] :
+            group(page) == 9 && !windows ? [] :
+            group(page) == 9 ? [9, 12, 13] :
+            group(page) == 16 && !windows ? [16] :
+            group(page) == 16 ? [16, 17] :
+            group(page) == 6 && !windows ? [6] :
+            group(page) == 6 ? [6, 14, 10, 20, 19] :
+            group(page) == 4 && windows ? [4, 7, 22] : group(page) == 4 ? [4, 7] : [];
+    }
+}

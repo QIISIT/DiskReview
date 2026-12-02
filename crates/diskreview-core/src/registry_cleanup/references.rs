@@ -154,8 +154,13 @@ fn inspect(
     roots: &[PathBuf],
     entries: &mut Vec<RegistryEntry>,
     cap: usize,
+    stop: &std::sync::atomic::AtomicBool,
 ) {
-    for raw in key.enum_values().take(4096) {
+    for raw in key
+        .enum_values()
+        .take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed))
+        .take(4096)
+    {
         if entries.len() >= cap {
             break;
         }
@@ -183,7 +188,11 @@ fn inspect(
         }
     }
 }
-pub(super) fn scan(roots: &[PathBuf], entries: &mut Vec<RegistryEntry>) {
+pub(super) fn scan(
+    roots: &[PathBuf],
+    entries: &mut Vec<RegistryEntry>,
+    stop: &std::sync::atomic::AtomicBool,
+) {
     for category in [
         Category::TypedPaths,
         Category::Mui,
@@ -194,7 +203,7 @@ pub(super) fn scan(roots: &[PathBuf], entries: &mut Vec<RegistryEntry>) {
         let cap = entries.len() + 32;
         if let Some(path) = key_path(category, "") {
             if let Ok(key) = open_path(HKCU, &path) {
-                inspect(category, "", &path, &key, roots, entries, cap);
+                inspect(category, "", &path, &key, roots, entries, cap, stop);
             }
             continue;
         }
@@ -206,14 +215,19 @@ pub(super) fn scan(roots: &[PathBuf], entries: &mut Vec<RegistryEntry>) {
         let Ok(root) = open_path(HKCU, parent) else {
             continue;
         };
-        for name in root.enum_keys().take(8192).flatten() {
+        for name in root
+            .enum_keys()
+            .take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed))
+            .take(8192)
+            .flatten()
+        {
             if entries.len() >= cap {
                 break;
             }
             if let Some(path) = key_path(category, &name)
                 && let Ok(key) = open_path(HKCU, &path)
             {
-                inspect(category, &name, &path, &key, roots, entries, cap);
+                inspect(category, &name, &path, &key, roots, entries, cap, stop);
             }
         }
     }

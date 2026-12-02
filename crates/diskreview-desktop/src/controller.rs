@@ -32,6 +32,8 @@ const PAGE: usize = 80;
 type RegistryScan = Result<Vec<RegistryEntry>, String>;
 
 enum Event {
+    #[cfg(windows)]
+    RestoreList(Vec<crate::restore_history::Backup>, Vec<String>),
     PlanExpired,
     #[cfg(windows)]
     ServicingScan(Result<Vec<maintenance::update_leftovers::Estimate>, String>),
@@ -105,6 +107,8 @@ struct Controller {
     #[cfg(windows)]
     servicing: Vec<maintenance::update_leftovers::Estimate>,
     state: Option<State>,
+    #[cfg(windows)]
+    restore_entries: Vec<crate::restore_history::Backup>,
     exclusions: Vec<PathBuf>,
     report: Option<Report>,
     selected: Option<usize>,
@@ -197,6 +201,7 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         .into(),
     );
     window.set_profile_index(if cfg!(target_os = "windows") { 0 } else { 1 });
+    controller.refresh_overview(window);
     controller.refresh_exclusions(window);
     window.set_service_scenarios(model(
         std::iter::once(diskreview_core::i18n::text("Все службы"))
@@ -271,6 +276,57 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         });
 
     refresh_custom_rules(window, shared.borrow().state.as_ref());
+    let app = shared.clone();
+    let owner = window.as_weak();
+    window.on_open_ready_plan(move || {
+        let Some(window) = owner.upgrade() else {
+            return;
+        };
+        if window.get_section() != 0 || window.get_busy() {
+            return;
+        }
+        if let Ok(id) = window.get_overview_plan_id().parse::<i64>() {
+            if let Some(state) = &app.borrow().state
+                && let Err(error) = state.request_plan(id)
+            {
+                window.set_status(error.to_string().into());
+            }
+        } else if !app.borrow().marked.is_empty() {
+            window.invoke_section_requested(5);
+        }
+    });
+    #[cfg(windows)]
+    {
+        let app = shared.clone();
+        let owner = window.as_weak();
+        window.on_restore_selected(move |index| {
+            let Some(window) = owner.upgrade() else {
+                return;
+            };
+            let mut ctrl = app.borrow_mut();
+            if window.get_section() != 22 || !window.get_native_windows() || ctrl.job.is_some() {
+                return;
+            }
+            let Some(backup) = usize::try_from(index)
+                .ok()
+                .and_then(|i| ctrl.restore_entries.get(i))
+                .cloned()
+            else {
+                return;
+            };
+            ctrl.launch(
+                &window,
+                diskreview_core::i18n::text("Восстановление…"),
+                move |_, _| {
+                    let result = backup.restore().unwrap_or_else(|e| e);
+                    let (rows, mut notes) = crate::restore_history::list();
+                    notes.insert(0, result);
+                    Event::RestoreList(rows, notes)
+                },
+            );
+            window.set_cancelable(false);
+        });
+    }
     let app = shared.clone();
     let weak = window.as_weak();
     window.on_custom_rule_add(move |folder, masks| {
@@ -410,7 +466,14 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
         if let Some(window) = weak.upgrade() {
             let mut controller = app.borrow_mut();
             controller.clear_confirmation(&window);
+            if controller.job.is_some() {
+                return;
+            }
             let previous = window.get_section();
+            if section == 3 && previous != 3 {
+                window.set_settings_tab(0);
+            }
+
             if section != previous {
                 controller.inventory_selected = None;
                 #[cfg(windows)]
@@ -433,8 +496,23 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
             }
             controller.refresh_results(&window);
             match section {
-                3 if window.get_settings_tab() == 3 => controller.start_services(&window),
+                0 => controller.refresh_overview(&window),
+                16 => controller.start_services(&window),
+                #[cfg(windows)]
+                17 => window.invoke_startup_refresh(),
                 4 => controller.refresh_journal(&window),
+                #[cfg(windows)]
+                22 if window.get_native_windows() => {
+                    controller.launch(
+                        &window,
+                        diskreview_core::i18n::text("Загружаем копии…"),
+                        |_, _| {
+                            let (rows, notes) = crate::restore_history::list();
+                            Event::RestoreList(rows, notes)
+                        },
+                    );
+                    window.set_cancelable(false);
+                }
                 6 | 7 => controller.refresh_inventory(&window),
                 9 => controller.refresh_registry(&window),
                 #[cfg(windows)]
@@ -614,9 +692,8 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 ctrl.launch(
                     &window,
                     diskreview_core::i18n::text("Проверяем записи запуска и удаления…"),
-                    |_, _| Event::RegistryScanned(registry_cleanup::scan()),
+                    |stop, _| Event::RegistryScanned(registry_cleanup::scan_with_stop(stop)),
                 );
-                window.set_cancelable(false);
             }
         }
     });
@@ -1506,9 +1583,6 @@ fn bind_system(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
             let mut ctrl = app.borrow_mut();
             ctrl.clear_confirmation(&window);
             window.set_settings_tab(tab);
-            if tab == 3 {
-                ctrl.start_services(&window);
-            }
         }
     });
 
@@ -1745,7 +1819,7 @@ impl Controller {
                 let registry = (cfg!(target_os = "windows")
                     && depth == Depth::Deep
                     && !stop.load(Ordering::Relaxed))
-                .then(registry_cleanup::scan);
+                .then(|| registry_cleanup::scan_with_stop(stop));
                 Event::Scanned(report, depth, registry)
             },
         );
@@ -1959,11 +2033,24 @@ impl Controller {
 
     fn render_registry(&self, window: &AppWindow) {
         window.set_registry_categories(model(RegistryCategory::ALL.into_iter().enumerate().map(
-            |(i, c)| CleanupCategoryRow {
-                id: i as i32,
-                name: c.title().into(),
-                chosen: self.registry_categories.contains(&c),
-                summary: Default::default(),
+            |(i, c)| {
+                CleanupCategoryRow {
+                    id: i as i32,
+                    name: c
+                        .title()
+                        .split_once(" · ")
+                        .map_or(c.title(), |(name, _)| name)
+                        .into(),
+                    risk: if c.advanced() {
+                        2
+                    } else if matches!(c, RegistryCategory::TypedPaths | RegistryCategory::Mui) {
+                        0
+                    } else {
+                        1
+                    },
+                    chosen: self.registry_categories.contains(&c),
+                    summary: Default::default(),
+                }
             },
         )));
         window.set_registry_count(self.registry_marked.len() as i32);
@@ -1980,6 +2067,44 @@ impl Controller {
                     chosen: self.registry_marked.contains(&id),
                 }),
         ));
+    }
+
+    fn refresh_overview(&self, window: &AppWindow) {
+        let foreground = !self.marked.is_empty();
+        window.set_overview_plan_id("".into());
+        window.set_ready_available(foreground);
+        window.set_ready_summary(if foreground {
+            window.get_plan_size()
+        } else {
+            "—".into()
+        });
+        let owner = window.as_weak();
+        std::thread::spawn(move || {
+            let usage = diskreview_core::volume::profile_usage().ok();
+            let state = State::open().ok();
+            let last = state.as_ref().and_then(|s| s.last_scan().ok().flatten());
+            let saved = state.as_ref().and_then(|s| {
+                let id = s.latest_plan_id().ok()??;
+                let (count, bytes, _) = s.ready_plan(id).ok()?.summary();
+                (count > 0).then_some((id, count, bytes))
+            });
+            let _ = owner.upgrade_in_event_loop(move |window| {
+                if window.get_section() != 0 {
+                    return;
+                }
+                if let Some((used, total)) = usage {
+                    window.set_volume_summary(
+                        format!("{} / {}", size_text(used), size_text(total)).into(),
+                    );
+                }
+                window.set_last_scan(last.unwrap_or_else(|| "—".into()).into());
+                if let Some((id, count, bytes)) = saved {
+                    window.set_ready_available(true);
+                    window.set_ready_summary(format!("{count} · {}", size_text(bytes)).into());
+                    window.set_overview_plan_id(id.to_string().into());
+                }
+            });
+        });
     }
 
     fn start_services(&mut self, window: &AppWindow) {
@@ -2297,6 +2422,16 @@ impl Controller {
         };
         loop {
             match job.events.try_recv() {
+                #[cfg(windows)]
+                Ok(Event::RestoreList(rows, notes)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    window.set_restore_labels(model(rows.iter().map(|b| b.label().into())));
+                    window.set_restore_note(notes.join("\n").into());
+                    self.restore_entries = rows;
+                    window.set_restore_index(-1);
+                    return;
+                }
                 Ok(Event::Progress(message)) => {
                     if !job.stop.load(Ordering::Relaxed) {
                         window.set_status(message.into());
@@ -2365,6 +2500,9 @@ impl Controller {
                         .into(),
                     );
                     window.set_scanned(scanned.to_string().into());
+                    if let Some(state) = &self.state {
+                        let _ = state.record_scan();
+                    }
                     window.set_has_report(true);
                     window.set_query("".into());
                     window.set_filter(if count > 0 { 1 } else { 0 });
@@ -2771,11 +2909,17 @@ impl Controller {
                     return;
                 }
                 Ok(Event::RegistryScanned(result)) => {
+                    let cancelled = job.stop.load(Ordering::Relaxed);
                     self.job = None;
                     window.set_busy(false);
                     self.accept_registry(window, result);
                     window.set_status(
-                        diskreview_core::i18n::text("Проверка реестра завершена.").into(),
+                        diskreview_core::i18n::text(if cancelled {
+                            "Операция остановлена."
+                        } else {
+                            "Проверка реестра завершена."
+                        })
+                        .into(),
                     );
                     return;
                 }
@@ -2896,7 +3040,7 @@ impl Controller {
                     }
                     self.refresh_inventory(window);
                     self.refresh_journal(window);
-                    if window.get_section() == 3 && window.get_settings_tab() == 3 {
+                    if window.get_section() == 16 {
                         self.start_services(window);
                     }
                     return;
@@ -3514,6 +3658,11 @@ impl Controller {
                 CleanupCategoryRow {
                     id: id as i32,
                     name: group_name(group).into(),
+                    risk: match group.0 {
+                        Category::Custom => 2,
+                        Category::CrashReports | Category::Other => 1,
+                        _ => 0,
+                    },
                     summary: diskreview_core::localized_format!(
                         "Выбрано {chosen} из {count} · всего {}",
                         size_text(bytes),

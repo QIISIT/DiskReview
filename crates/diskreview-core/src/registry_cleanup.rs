@@ -135,7 +135,7 @@ pub struct RegistryRestore {
 #[path = "registry_cleanup/windows.rs"]
 pub(crate) mod windows;
 #[cfg(target_os = "windows")]
-pub use windows::{backups, clean, machine_action, restore, scan};
+pub use windows::{backups, clean, machine_action, restore, scan, scan_with_stop};
 
 #[cfg(target_os = "linux")]
 const UNSUPPORTED: &str = "Очистка реестра доступна в Windows.";
@@ -143,6 +143,11 @@ const UNSUPPORTED: &str = "Очистка реестра доступна в Win
 #[cfg(target_os = "linux")]
 pub fn scan() -> Result<Vec<RegistryEntry>, String> {
     Err(crate::i18n::text(UNSUPPORTED).into())
+}
+
+#[cfg(target_os = "linux")]
+pub fn scan_with_stop(_: &std::sync::atomic::AtomicBool) -> Result<Vec<RegistryEntry>, String> {
+    scan()
 }
 
 #[cfg(target_os = "linux")]

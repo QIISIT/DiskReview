@@ -7,6 +7,7 @@ export struct CleanupCategoryRow {
     id: int,
     name: string,
     summary: string,
+    risk: int,
     chosen: bool,
 }
 
@@ -15,6 +16,15 @@ export struct RegistryRow {
     name: string,
     path: string,
     chosen: bool,
+}
+
+component RiskBadge inherits Rectangle {
+    in property <int> risk;
+    width: label.preferred-width + 14px; height: 23px; border-radius: 5px;
+    border-width: 1px; border-color: risk == 0 ? Colors.accent-ink : risk == 1 ? Colors.line : Colors.protected;
+    background: Colors.panel;
+    label := Text { text: root.risk == 0 ? Locale.text("Безопасно") : root.risk == 1 ? Locale.text("Проверить") : Locale.text("Расширенный");
+        font-size: 12px; color: Colors.ink; horizontal-alignment: center; vertical-alignment: center; }
 }
 
 export component CleanupCategories inherits ListView {
@@ -37,6 +47,7 @@ export component CleanupCategories inherits ListView {
                 Text { text: item.name; color: Colors.ink; font-weight: 650; overflow: elide; }
                 Text { text: item.summary; color: Colors.mute; font-size: 12px; overflow: elide; }
             }
+            VerticalLayout { alignment: center; RiskBadge { risk: item.risk; } }
             VerticalLayout {
                 alignment: center;
                 Action { label: Locale.text("Файлы"); enabled: !root.busy; clicked => { root.files(item.id); } }
@@ -73,9 +84,11 @@ export component RegistryCleanup inherits VerticalLayout {
     }
     ListView {
         height: 86px;
-        for item in root.categories : CheckBox {
-            text: item.name; checked: item.chosen; enabled: !root.busy && root.confirmation == 0;
-            toggled => { root.filter(item.id, self.checked); }
+        for item in root.categories : HorizontalLayout { height: 32px; spacing: 8px;
+            CheckBox { text: item.name; checked: item.chosen; enabled: !root.busy && root.confirmation == 0;
+                toggled => { root.filter(item.id, self.checked); } }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout { alignment: center; RiskBadge { risk: item.risk; } }
         }
     }
     if root.message != "" : Text { text: root.message; color: Colors.ink; wrap: word-wrap; }

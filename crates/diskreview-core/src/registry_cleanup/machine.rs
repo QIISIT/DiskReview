@@ -35,12 +35,13 @@ fn valid_dll(s: &str, roots: &[PathBuf], require_missing: bool) -> bool {
         && program_anchor(roots, path)
             .is_some_and(|anchor| !require_missing || definitely_missing(anchor, path))
 }
-pub(super) fn scan() -> Vec<RegistryEntry> {
+pub(super) fn scan(stop: &std::sync::atomic::AtomicBool) -> Vec<RegistryEntry> {
     let Ok(key) = open_path(HKLM, SHARED) else {
         return vec![];
     };
     let roots = roots();
     key.enum_values()
+        .take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed))
         .take(8192)
         .flatten()
         .filter(|(name, v)| {

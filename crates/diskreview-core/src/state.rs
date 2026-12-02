@@ -129,6 +129,15 @@ pub struct State {
 }
 
 impl State {
+    pub fn last_scan(&self) -> Result<Option<String>> {
+        self.preference("overview.last_scan_utc")
+    }
+
+    pub fn record_scan(&self) -> Result<()> {
+        self.db.execute("INSERT OR REPLACE INTO preferences(key,value) VALUES ('overview.last_scan_utc',strftime('%Y-%m-%d %H:%M','now'))", [])?;
+        Ok(())
+    }
+
     pub fn open() -> Result<Self> {
         Self::open_at(&Self::path()?)
     }
@@ -700,6 +709,22 @@ fn path_presence(path: &Path) -> PathPresence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dashboard_timestamp_survives_reopen() {
+        let temp = crate::platform::test_tempdir();
+        let path = temp.path().join("overview.sqlite3");
+        let state = State::open_at(&path).unwrap();
+        assert_eq!(state.last_scan().unwrap(), None);
+        state.record_scan().unwrap();
+        let timestamp = state.last_scan().unwrap().unwrap();
+        assert_eq!(timestamp.len(), 16);
+        drop(state);
+        assert_eq!(
+            State::open_at(&path).unwrap().last_scan().unwrap(),
+            Some(timestamp)
+        );
+    }
 
     #[test]
     fn tray_settings_default_to_hide_with_login_disabled_and_round_trip() {
