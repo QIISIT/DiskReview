@@ -22,7 +22,7 @@ impl Value {
         Self {
             name,
             kind: raw.vtype as u32,
-            bytes: raw.bytes,
+            bytes: raw.bytes.into_owned(),
         }
     }
 
