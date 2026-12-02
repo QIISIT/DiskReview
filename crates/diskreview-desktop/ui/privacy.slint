@@ -56,11 +56,11 @@ export component PrivacyView inherits VerticalLayout {
     Text { text: root.status; wrap: word-wrap; color: Colors.mute; }
     ListView {
         vertical-stretch: 1;
-        for row in root.rows : Text {
-            min-height: 36px; text: row; color: Colors.ink; wrap: char-wrap;
-        }
-        for note in root.notes : Text {
-            min-height: 36px; text: note; color: Colors.mute; wrap: char-wrap;
+        for row[index] in root.rows.length + root.notes.length : Text {
+            min-height: 36px;
+            text: index < root.rows.length ? root.rows[index] : root.notes[index - root.rows.length];
+            color: index < root.rows.length ? Colors.ink : Colors.mute;
+            wrap: char-wrap;
         }
     }
     HorizontalLayout {
