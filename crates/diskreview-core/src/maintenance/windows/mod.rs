@@ -200,7 +200,7 @@ fn set_mode(service: Service, mode: Mode) -> Result<(), String> {
     }
 }
 
-fn run_elevated(command: &Path, args: &OsStr) -> Result<u32, String> {
+pub(crate) fn run_elevated(command: &Path, args: &OsStr) -> Result<u32, String> {
     use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::core::{PCWSTR, w};
 

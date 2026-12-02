@@ -24,6 +24,13 @@ slint::include_modules!();
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
+        #[cfg(windows)]
+        [flag, id, payload] if flag == "--registry-shared-dlls" => {
+            diskreview_core::registry_cleanup::machine_action(
+                id.to_str().ok_or("Некорректная сессия")?,
+                payload.to_str().ok_or("Некорректное действие")?,
+            )?;
+        }
         [] => launch_window(false, false)?,
         [flag] if flag == "--start-minimized" => launch_window(false, true)?,
         [flag] if flag == "--scheduled-scan" => schedule::run()?,

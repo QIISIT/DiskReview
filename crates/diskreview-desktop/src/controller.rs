@@ -9,7 +9,7 @@ use diskreview_core::{
     inventory::{self, Inventory},
     maintenance::{self, Action, Component, Mode, Scenario, Service, ServiceList},
     operations::{self, Batch, Outcome},
-    registry_cleanup::{self, RegistryEntry},
+    registry_cleanup::{self, Category as RegistryCategory, RegistryEntry},
     scan::{self, Candidate, Category, Depth, Report, Row, Status},
     space_map as space,
     state::{Appearance, JournalDecision, JournalEntry, State},
@@ -112,6 +112,7 @@ struct Controller {
     cleanup_groups: Vec<FileGroup>,
     result_group: Option<FileGroup>,
     registry_entries: Vec<RegistryEntry>,
+    registry_categories: BTreeSet<RegistryCategory>,
     registry_marked: BTreeSet<usize>,
     registry_backups: Vec<PathBuf>,
     #[cfg(windows)]
@@ -508,6 +509,38 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     #[cfg(windows)]
     bind_install(window, &shared);
 
+    shared.borrow_mut().registry_categories = RegistryCategory::ALL
+        .into_iter()
+        .filter(|c| !c.advanced())
+        .collect();
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_registry_filter(move |id, enabled| {
+        let (Some(window), Some(category)) = (
+            weak.upgrade(),
+            usize::try_from(id)
+                .ok()
+                .and_then(|i| RegistryCategory::ALL.get(i))
+                .copied(),
+        ) else {
+            return;
+        };
+        let mut ctrl = app.borrow_mut();
+        if ctrl.job.is_some() {
+            return;
+        }
+        if enabled {
+            ctrl.registry_categories.insert(category);
+        } else {
+            ctrl.registry_categories.remove(&category);
+            let controller = &mut *ctrl;
+            controller
+                .registry_marked
+                .retain(|i| controller.registry_entries[*i].category() != category);
+        }
+        ctrl.render_registry(&window);
+    });
+
     let app = shared.clone();
     let weak = window.as_weak();
     window.on_registry_scan(move || {
@@ -529,7 +562,12 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
     window.on_registry_mark(move |id, chosen| {
         if let (Some(window), Ok(id)) = (weak.upgrade(), usize::try_from(id)) {
             let mut ctrl = app.borrow_mut();
-            if ctrl.job.is_none() && id < ctrl.registry_entries.len() {
+            if ctrl.job.is_none()
+                && ctrl
+                    .registry_entries
+                    .get(id)
+                    .is_some_and(|e| ctrl.registry_categories.contains(&e.category()))
+            {
                 if chosen {
                     ctrl.registry_marked.insert(id);
                 } else {
@@ -1738,7 +1776,7 @@ impl Controller {
             Ok(entries) => {
                 self.registry_entries = entries;
                 if self.registry_entries.is_empty() {
-                    "Устаревшие записи запуска и удаления не найдены.".to_owned()
+                    "Устаревшие записи в проверенных категориях не найдены.".to_owned()
                 } else {
                     format!(
                         "Записей к проверке: {}. Отметьте нужные позиции.",
@@ -1773,16 +1811,28 @@ impl Controller {
     }
 
     fn render_registry(&self, window: &AppWindow) {
-        window.set_registry_count(self.registry_marked.len() as i32);
-        window.set_registry_total(self.registry_entries.len() as i32);
-        window.set_registry_rows(model(self.registry_entries.iter().enumerate().map(
-            |(id, row)| RegistryRow {
-                id: id as i32,
-                name: row.label().into(),
-                path: path_text(Some(&row.path)),
-                chosen: self.registry_marked.contains(&id),
+        window.set_registry_categories(model(RegistryCategory::ALL.into_iter().enumerate().map(
+            |(i, c)| CleanupCategoryRow {
+                id: i as i32,
+                name: c.title().into(),
+                chosen: self.registry_categories.contains(&c),
+                summary: Default::default(),
             },
         )));
+        window.set_registry_count(self.registry_marked.len() as i32);
+        window.set_registry_total(self.registry_entries.len() as i32);
+        window.set_registry_rows(model(
+            self.registry_entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| self.registry_categories.contains(&e.category()))
+                .map(|(id, row)| RegistryRow {
+                    id: id as i32,
+                    name: row.label().into(),
+                    path: path_text(Some(&row.path)),
+                    chosen: self.registry_marked.contains(&id),
+                }),
+        ));
     }
 
     fn start_services(&mut self, window: &AppWindow) {

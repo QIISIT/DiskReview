@@ -253,6 +253,8 @@ export component AppWindow inherits Window {
     callback install_discard();
     callback install_clean(int);
     callback install_restore(int);
+    in property <[CleanupCategoryRow]> registry-categories;
+    callback registry_filter(int, bool);
     in property <[RegistryRow]> registry-rows;
     in property <string> registry-message: "Проверку можно запустить здесь или из глубокой очистки.";
     in property <[string]> registry-backups;
@@ -1016,6 +1018,8 @@ export component AppWindow inherits Window {
 
                 if root.section == 9 && root.native-windows : RegistryCleanup {
                     vertical-stretch: 1;
+                    categories: root.registry-categories;
+                    filter(id, value) => { root.registry_filter(id, value); }
                     rows: root.registry-rows; chosen: root.registry-count; busy: root.busy;
                     message: root.registry-message; backups: root.registry-backups; backup-index <=> root.registry-backup-index;
                     back => { root.section_requested(1); }
