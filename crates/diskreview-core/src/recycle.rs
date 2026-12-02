@@ -4,6 +4,7 @@ use crate::{
 };
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -312,30 +313,20 @@ fn read_policy(path: &Path) -> io::Result<RecyclePolicy> {
 
 #[cfg(target_os = "windows")]
 fn recycle_item(candidate: &Candidate) -> io::Result<()> {
-    use std::ffi::OsString;
     use std::fs::OpenOptions;
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
-    use windows::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
-    };
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::{
-        BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, IShellItem2, ITransferSource,
-        KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, SICHINT_CANONICAL,
-        SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+        BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT,
+        SHCreateItemFromParsingName, SHGetKnownFolderItem, TSF_DELETE_RECYCLE_IF_POSSIBLE,
     };
-    use windows::core::{GUID, Interface, PCWSTR};
+    use windows::core::PCWSTR;
 
-    // System.Size. This property is exposed by the Recycle Bin shell item.
-    const SIZE: PROPERTYKEY = PROPERTYKEY {
-        fmtid: GUID::from_u128(0xb725f130_47ef_101a_a5f1_02608c9eebac),
-        pid: 12,
-    };
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -386,12 +377,7 @@ fn recycle_item(candidate: &Candidate) -> io::Result<()> {
         let _apartment = Apartment;
         let item: IShellItem =
             SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None).map_err(io::Error::other)?;
-        let display = item
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .map_err(io::Error::other)?;
-        let actual = PathBuf::from(OsString::from_wide(display.as_wide()));
-        CoTaskMemFree(Some(display.0.cast()));
-        if !scan::same_location(path, &actual) {
+        if !scan::same_location(path, &shell_file_path(&item)?) {
             return Err(io::Error::other("Проводник указал другой исходный путь."));
         }
         let bin: IShellItem =
@@ -405,28 +391,145 @@ fn recycle_item(candidate: &Candidate) -> io::Result<()> {
         // Confirm identity and policy again within the same operation that hands
         // the item to the Recycle Bin. The original handle stays open until proof.
         recycle_decision(candidate.size(), read_policy(path)?).map_err(io::Error::other)?;
-        let _confirmed = scan::checked_for_recycle(candidate)?;
+        let confirmed = scan::checked_for_recycle(candidate)?;
+        let original_id = platform::identity(&confirmed, &confirmed.metadata()?)?;
         let entry = transfer
             .RecycleItem(&item, &bin, TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32)
             .map_err(io::Error::other)?;
-        let location = entry.GetParent().map_err(io::Error::other)?;
-        let size = entry
-            .cast::<IShellItem2>()
-            .and_then(|details| details.GetUInt64(&SIZE))
-            .map_err(io::Error::other)?;
-        if location
-            .Compare(&bin, SICHINT_CANONICAL.0 as u32)
-            .map_err(io::Error::other)?
-            != 0
-            || size != candidate.size()
-            || !matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
+        let destination = shell_file_path(&entry)?;
+        verify_windows_entry(path, candidate.size(), original_id, &destination)?;
+        if !matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
         {
             return Err(io::Error::other(
-                "Не подтверждена запись корзины для этого файла.",
+                "Исходный путь остался доступен после переноса.",
             ));
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn shell_file_path(item: &windows::Win32::UI::Shell::IShellItem) -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::SIGDN_FILESYSPATH;
+
+    unsafe {
+        let display = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(io::Error::other)?;
+        if display.is_null() {
+            return Err(io::Error::other("Проводник не вернул файловый путь."));
+        }
+        let path = PathBuf::from(OsString::from_wide(display.as_wide()));
+        CoTaskMemFree(Some(display.0.cast()));
+        Ok(path)
+    }
+}
+
+#[cfg(windows)]
+fn verify_windows_entry(
+    original: &Path,
+    size: u64,
+    original_id: platform::Identity,
+    destination: &Path,
+) -> io::Result<()> {
+    use std::ffi::OsString;
+    use std::io::Read;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    let unproven = || io::Error::other("Не подтверждена запись корзины для этого файла.");
+    let recycle_root = volume_root(original).join("$Recycle.Bin");
+    let user_bin = destination.parent().ok_or_else(unproven)?;
+    if !user_bin
+        .parent()
+        .is_some_and(|parent| scan::same_location(parent, &recycle_root))
+        || !user_bin
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("S-1-"))
+    {
+        return Err(io::Error::other(
+            "Проводник вернул путь вне корзины исходного диска.",
+        ));
+    }
+    for directory in [recycle_root.as_path(), user_bin] {
+        let meta = directory.symlink_metadata()?;
+        if !meta.is_dir() || platform::special(&meta) {
+            return Err(unproven());
+        }
+    }
+    let payload = platform::open_file(destination)?;
+    let metadata = payload.metadata()?;
+    if !metadata.is_file()
+        || platform::special(&metadata)
+        || metadata.len() != size
+        || platform::identity(&payload, &metadata)? != original_id
+    {
+        return Err(io::Error::other(
+            "Данные корзины не совпали с исходным файлом.",
+        ));
+    }
+    let mut info_name: Vec<_> = destination
+        .file_name()
+        .ok_or_else(unproven)?
+        .encode_wide()
+        .collect();
+    if info_name.len() <= 2 || info_name[..2] != [u16::from(b'$'), u16::from(b'R')] {
+        return Err(io::Error::other(
+            "У записи корзины нет парного имени метаданных.",
+        ));
+    }
+    info_name[1] = u16::from(b'I');
+    let info_path = user_bin.join(OsString::from_wide(&info_name));
+    let info = platform::open_file(&info_path)?;
+    let info_meta = info.metadata()?;
+    if !info_meta.is_file() || platform::special(&info_meta) || info_meta.len() > 65_600 {
+        return Err(unproven());
+    }
+    let mut bytes = Vec::new();
+    info.take(65_601).read_to_end(&mut bytes)?;
+    let (recorded_size, recorded_path) = windows_info(&bytes).ok_or_else(unproven)?;
+    let recorded_path = PathBuf::from(OsString::from_wide(&recorded_path));
+    if recorded_size != size || !scan::same_location(&recorded_path, original) {
+        return Err(io::Error::other(
+            "Исходный путь или размер в метаданных корзины не совпали.",
+        ));
+    }
+    Ok(())
+}
+
+// Windows stores restoration metadata next to the returned $R payload.
+// Accept both formats and stop on malformed or unsupported records.
+#[cfg(any(windows, test))]
+fn windows_info(bytes: &[u8]) -> Option<(u64, Vec<u16>)> {
+    let version = u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?);
+    let size = u64::from_le_bytes(bytes.get(8..16)?.try_into().ok()?);
+    let encoded = match version {
+        1 if bytes.len() == 24 + 260 * 2 => bytes.get(24..)?,
+        2 => {
+            let length = u32::from_le_bytes(bytes.get(24..28)?.try_into().ok()?) as usize;
+            if !(2..=32_768).contains(&length) {
+                return None;
+            }
+            let encoded = bytes.get(28..)?;
+            if encoded.len() != length * 2 {
+                return None;
+            }
+            encoded
+        }
+        _ => return None,
+    };
+    let path: Vec<_> = encoded
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let end = path.iter().position(|&unit| unit == 0)?;
+    if end == 0 || path[end..].iter().any(|&unit| unit != 0) {
+        return None;
+    }
+    Some((size, path[..end].to_vec()))
 }
 
 #[cfg(all(test, target_os = "windows"))]
@@ -561,6 +664,22 @@ mod tests {
 #[cfg(test)]
 mod policy_tests {
     use super::*;
+
+    #[test]
+    fn accepts_exact_recycle_record_and_rejects_inconsistent_lengths() {
+        let path: Vec<_> = r"C:\Users\Example\sample.tmp".encode_utf16().collect();
+        let mut record = Vec::new();
+        record.extend(2u64.to_le_bytes());
+        record.extend(95u64.to_le_bytes());
+        record.extend(0u64.to_le_bytes());
+        record.extend(((path.len() + 1) as u32).to_le_bytes());
+        for unit in path.iter().copied().chain([0]) {
+            record.extend(unit.to_le_bytes());
+        }
+        assert_eq!(windows_info(&record), Some((95, path)));
+        record.pop();
+        assert!(windows_info(&record).is_none());
+    }
 
     #[test]
     fn refuses_a_disabled_bin_and_an_oversized_file_without_deleting() {
