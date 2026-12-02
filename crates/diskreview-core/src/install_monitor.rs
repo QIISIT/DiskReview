@@ -486,6 +486,13 @@ pub fn prepare(report: &Report, index: usize) -> Option<Review> {
 }
 
 impl Review {
+    pub fn paths_requiring_confirmation(&self) -> Vec<PathBuf> {
+        match &self.change.target {
+            Target::File(path, Some(_)) => vec![path.clone()],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn file_totals(&self) -> (usize, u64) {
         match &self.change.target {
             Target::File(_, Some(stamp)) => (1, stamp.size),
