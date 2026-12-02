@@ -2,8 +2,6 @@ use crate::{
     AppWindow, ChartRow, CleanupCategoryRow, DisplayRow, JournalRow, LeftoverRow, PlanRow,
     RegistryRow, ServiceRow, SystemRow,
 };
-#[cfg(windows)]
-use diskreview_core::privacy;
 use diskreview_core::{
     custom_rules::CustomRule,
     inventory::{self, Inventory},
@@ -13,6 +11,8 @@ use diskreview_core::{
     scan::{self, Candidate, Category, Depth, Report, Row, Status},
     state::{Appearance, JournalDecision, JournalEntry, State},
 };
+#[cfg(windows)]
+use diskreview_core::{privacy, registry_snapshot as snapshots};
 use slint::{Color, ComponentHandle as _, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,15 @@ enum Event {
     PrivacyScanned(Result<privacy::Plan, String>),
     #[cfg(windows)]
     PrivacyApplied(Result<(String, Vec<String>), String>),
+    #[cfg(windows)]
+    SnapshotsListed(
+        Result<Vec<snapshots::SavedSnapshot>, String>,
+        Option<String>,
+    ),
+    #[cfg(windows)]
+    SnapshotsCompared(Result<snapshots::Difference, String>),
+    #[cfg(windows)]
+    SnapshotExported(Result<(), String>),
     RegistryApplied(Result<String, String>, RegistryScan),
     InventoryUpdated(Inventory),
     Services(Result<ServiceList, String>),
@@ -72,6 +81,10 @@ struct Controller {
     privacy_plan: Option<privacy::Plan>,
     #[cfg(windows)]
     privacy_backups: Vec<PathBuf>,
+    #[cfg(windows)]
+    snapshots: Vec<snapshots::SavedSnapshot>,
+    #[cfg(windows)]
+    snapshot_diff: Option<Arc<snapshots::Difference>>,
     pending: Option<Action>,
     retry_component: Option<Component>,
     pending_personal: Option<operations::PersonalFile>,
@@ -301,6 +314,14 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
                 4 => controller.refresh_journal(&window),
                 6 | 7 => controller.refresh_inventory(&window),
                 9 => controller.refresh_registry(&window),
+                #[cfg(windows)]
+                12 if controller.job.is_none() => {
+                    controller.clear_snapshot_diff(&window);
+                    controller.launch(&window, "Загружаем снимки…", |_, _| {
+                        Event::SnapshotsListed(snapshots::list(), None)
+                    });
+                    window.set_cancelable(false);
+                }
                 _ => {}
             }
         }
@@ -356,6 +377,8 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
 
     #[cfg(windows)]
     bind_privacy(window, &shared);
+    #[cfg(windows)]
+    bind_snapshots(window, &shared);
 
     let app = shared.clone();
     let weak = window.as_weak();
@@ -692,6 +715,93 @@ fn bind_privacy(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
                         Vec::new(),
                     )
                 }))
+            },
+        );
+        window.set_cancelable(false);
+    });
+}
+
+#[cfg(windows)]
+fn bind_snapshots(window: &AppWindow, shared: &Rc<RefCell<Controller>>) {
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_snapshot_clear_diff(move || {
+        if let Some(window) = weak.upgrade() {
+            app.borrow_mut().clear_snapshot_diff(&window);
+        }
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_snapshot_capture(move |branches| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 12 || !window.get_native_windows() {
+            return;
+        }
+        controller.clear_snapshot_diff(&window);
+        let branches = branches.to_string();
+        controller.launch(
+            &window,
+            "Читаем выбранные разделы…",
+            move |stop, _| {
+                let result = snapshots::capture(&branches, stop);
+                let message = match result {
+                    Ok(_) => "Снимок сохранён.".into(),
+                    Err(error) => error,
+                };
+                Event::SnapshotsListed(snapshots::list(), Some(message))
+            },
+        );
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_snapshot_compare(move |older, newer| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 12 || older == newer {
+            return;
+        }
+        let (Some(older), Some(newer)) = (
+            controller.snapshots.get(older as usize).cloned(),
+            controller.snapshots.get(newer as usize).cloned(),
+        ) else {
+            return;
+        };
+        controller.clear_snapshot_diff(&window);
+        controller.launch(
+            &window,
+            "Сравниваем снимки…",
+            move |_, _| Event::SnapshotsCompared(snapshots::compare(&older, &newer)),
+        );
+        window.set_cancelable(false);
+    });
+
+    let app = shared.clone();
+    let weak = window.as_weak();
+    window.on_snapshot_export(move |index, destination| {
+        let Some(window) = weak.upgrade() else { return };
+        let mut controller = app.borrow_mut();
+        if controller.job.is_some() || window.get_section() != 12 {
+            return;
+        }
+        let path = PathBuf::from(destination.trim());
+        let saved = controller.snapshots.get(index as usize).cloned();
+        let diff = controller.snapshot_diff.clone();
+        if saved.is_none() && (index != -1 || diff.is_none()) {
+            return;
+        }
+        controller.launch(
+            &window,
+            "Сохраняем экспорт…",
+            move |_, _| {
+                let result = match (saved, diff) {
+                    (Some(saved), _) => snapshots::export_snapshot(&saved, &path),
+                    (None, Some(diff)) => snapshots::export_difference(&diff, &path),
+                    _ => Err("Выберите данные для экспорта.".into()),
+                };
+                Event::SnapshotExported(result)
             },
         );
         window.set_cancelable(false);
@@ -1043,6 +1153,13 @@ impl Controller {
                 );
             }
         }
+    }
+
+    #[cfg(windows)]
+    fn clear_snapshot_diff(&mut self, window: &AppWindow) {
+        self.snapshot_diff = None;
+        window.set_snapshot_lines(ModelRc::default());
+        window.set_snapshot_has_diff(false);
     }
 
     fn apply_registry(&mut self, window: &AppWindow, backup_index: i32) {
@@ -1472,6 +1589,63 @@ impl Controller {
                     window.set_privacy_notes(model(notes.iter().map(|note| note.as_str().into())));
                     self.maintenance_notes.push(status.clone());
                     self.refresh_journal(window);
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::SnapshotsListed(result, message)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    self.clear_snapshot_diff(window);
+                    let status = match result {
+                        Ok(snapshots) => {
+                            self.snapshots = snapshots;
+                            window.set_snapshot_list(model(
+                                self.snapshots
+                                    .iter()
+                                    .map(|saved| saved.label.as_str().into()),
+                            ));
+                            message.unwrap_or_else(|| format!("Снимков: {}.", self.snapshots.len()))
+                        }
+                        Err(error) => format!("Не удалось прочитать список снимков. {error}"),
+                    };
+                    window.set_snapshot_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::SnapshotsCompared(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = match result {
+                        Ok(diff) => {
+                            let lines = diff.lines();
+                            window.set_snapshot_lines(model(
+                                lines.iter().map(|line| line.as_str().into()),
+                            ));
+                            window.set_snapshot_has_diff(true);
+                            let status = if lines.is_empty() {
+                                "Изменений нет.".into()
+                            } else {
+                                format!("Строк в сравнении: {}.", lines.len())
+                            };
+                            self.snapshot_diff = Some(Arc::new(diff));
+                            status
+                        }
+                        Err(error) => error,
+                    };
+                    window.set_snapshot_status(status.as_str().into());
+                    window.set_status(status.into());
+                    return;
+                }
+                #[cfg(windows)]
+                Ok(Event::SnapshotExported(result)) => {
+                    self.job = None;
+                    window.set_busy(false);
+                    let status = result
+                        .map(|()| "Файл сохранён.".to_owned())
+                        .unwrap_or_else(|error| error);
+                    window.set_snapshot_status(status.as_str().into());
                     window.set_status(status.into());
                     return;
                 }
