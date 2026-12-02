@@ -207,6 +207,16 @@ pub fn connect(window: &AppWindow, instance: crate::instance::Instance) {
 
     let shared = Rc::new(RefCell::new(controller));
     let weak = window.as_weak();
+    let app = shared.clone();
+    let owner = window.as_weak();
+    window.on_open_ready_plan(move || {
+        let Some(window) = owner.upgrade() else {
+            return;
+        };
+        if window.get_section() == 0 && !window.get_busy() && !app.borrow().marked.is_empty() {
+            window.invoke_section_requested(5);
+        }
+    });
     let weak_controller = Rc::downgrade(&shared);
     shared
         .borrow()
@@ -1847,6 +1857,12 @@ impl Controller {
         if let Ok((used, total)) = diskreview_core::volume::profile_usage() {
             window.set_volume_summary(format!("{} / {}", size_text(used), size_text(total)).into());
         }
+        window.set_ready_available(!self.marked.is_empty());
+        window.set_ready_summary(if self.marked.is_empty() {
+            "—".into()
+        } else {
+            window.get_plan_size()
+        });
         if let Some(state) = &self.state {
             window.set_last_scan(
                 state
