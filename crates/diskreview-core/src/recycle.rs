@@ -9,6 +9,36 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unverified {
+    Missing,
+    #[cfg(target_os = "linux")]
+    DifferentFile,
+}
+
+impl std::fmt::Display for Unverified {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str(crate::i18n::text(match self {
+            Self::Missing => {
+                "Исходный путь исчез, а запись в корзине не подтверждена. Файл мог быть уничтожен."
+            }
+            #[cfg(target_os = "linux")]
+            Self::DifferentFile => {
+                "Объект в корзине не совпадает с исходным файлом. Проверьте оба расположения."
+            }
+        }))
+    }
+}
+
+impl std::error::Error for Unverified {}
+
+fn missing_after_transfer(path: &Path, error: io::Error) -> io::Error {
+    if matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound) {
+        return io::Error::other(Unverified::Missing);
+    }
+    error
+}
+
 /// Whether the recycle bin would keep a file or destroy it.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,19 +90,29 @@ fn put_with(
     if !result.status.success() {
         let message = String::from_utf8_lossy(&result.stderr);
         let message = message.trim();
-        return Err(io::Error::other(if message.is_empty() {
-            crate::i18n::text("Корзина не приняла файл. Он оставлен на месте.").into()
-        } else {
-            localized_format!(
-                "Корзина не приняла файл. Он оставлен на месте. {message}",
-                message = message
-            )
-        }));
+        return Err(missing_after_transfer(
+            path,
+            io::Error::other(if message.is_empty() {
+                crate::i18n::text("Корзина не приняла файл. Он оставлен на месте.").into()
+            } else {
+                localized_format!(
+                    "Корзина не приняла файл. Он оставлен на месте. {message}",
+                    message = message
+                )
+            }),
+        ));
     }
-    if !newly_trashed(path, size, &roots, &before) {
-        return Err(io::Error::other(crate::i18n::text(
-            "Файл не найден в корзине. Удаление без корзины не выполняется.",
-        )));
+    match newly_trashed(path, &file, size, &roots, &before)? {
+        TrashProof::Verified => {}
+        TrashProof::Different => return Err(io::Error::other(Unverified::DifferentFile)),
+        TrashProof::Missing => {
+            return Err(missing_after_transfer(
+                path,
+                io::Error::other(crate::i18n::text(
+                    "Файл не найден в корзине. Удаление без корзины не выполняется.",
+                )),
+            ));
+        }
     }
     if path
         .symlink_metadata()
@@ -155,7 +195,24 @@ fn trash_infos(roots: &[PathBuf]) -> HashSet<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn newly_trashed(path: &Path, size: u64, roots: &[PathBuf], before: &HashSet<PathBuf>) -> bool {
+#[derive(Debug, PartialEq, Eq)]
+enum TrashProof {
+    Missing,
+    Different,
+    Verified,
+}
+
+#[cfg(target_os = "linux")]
+fn newly_trashed(
+    path: &Path,
+    original: &fs::File,
+    size: u64,
+    roots: &[PathBuf],
+    before: &HashSet<PathBuf>,
+) -> io::Result<TrashProof> {
+    use std::os::unix::fs::MetadataExt;
+    let original = original.metadata()?;
+    let mut proof = TrashProof::Missing;
     let wanted = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
     for root in roots {
         let Ok(entries) = fs::read_dir(root.join("info")) else {
@@ -184,18 +241,28 @@ fn newly_trashed(path: &Path, size: u64, roots: &[PathBuf], before: &HashSet<Pat
             let Some(base) = name.strip_suffix(".trashinfo") else {
                 continue;
             };
-            let trashed = root.join("files").join(base);
-            if fs::symlink_metadata(&trashed).is_ok_and(|meta| {
-                meta.is_file()
-                    && !platform::special(&meta)
-                    && platform::owned(&trashed, &meta)
-                    && meta.len() == size
-            }) {
-                return true;
+            let directory = root.join("files");
+            let trashed = directory.join(base);
+            let Ok(file) = platform::checked_directory(&directory)
+                .and_then(|()| platform::open_file(&trashed))
+            else {
+                continue;
+            };
+            let Ok(meta) = file.metadata() else {
+                continue;
+            };
+            if meta.is_file()
+                && !platform::special(&meta)
+                && platform::owned(&trashed, &meta)
+                && meta.len() == size
+                && (meta.dev(), meta.ino()) == (original.dev(), original.ino())
+            {
+                return Ok(TrashProof::Verified);
             }
+            proof = TrashProof::Different;
         }
     }
-    false
+    Ok(proof)
 }
 
 #[cfg(target_os = "linux")]
@@ -362,7 +429,7 @@ fn recycle_item(candidate: &Candidate) -> io::Result<()> {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::UI::Shell::{
         BHID_Transfer, FOLDERID_RecycleBinFolder, IShellItem, ITransferSource, KF_FLAG_DEFAULT,
-        SHCreateItemFromParsingName, SHGetKnownFolderItem, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+        SHCreateItemFromParsingName, SHGetKnownFolderItem,
     };
     use windows::core::PCWSTR;
 
@@ -411,11 +478,15 @@ fn recycle_item(candidate: &Candidate) -> io::Result<()> {
         recycle_decision(candidate.size(), read_policy(path)?).map_err(io::Error::other)?;
         let confirmed = scan::checked_for_recycle(candidate)?;
         let original_id = platform::identity(&confirmed, &confirmed.metadata()?)?;
-        let entry = transfer
-            .RecycleItem(&item, &bin, TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32)
-            .map_err(io::Error::other)?;
-        let destination = shell_file_path(&entry)?;
-        verify_windows_entry(path, candidate.size(), original_id, &destination)?;
+        // The explicit RecycleItem operation must never fall back to deleting.
+        let proof = transfer
+            .RecycleItem(&item, &bin, 0)
+            .map_err(io::Error::other)
+            .and_then(|entry| shell_file_path(&entry))
+            .and_then(|destination| {
+                verify_windows_entry(path, candidate.size(), original_id, &destination)
+            });
+        proof.map_err(|error| missing_after_transfer(path, error))?;
         if !matches!(path.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
         {
             return Err(io::Error::other(crate::i18n::text(
@@ -659,6 +730,33 @@ mod tests {
     }
 
     #[test]
+    fn a_path_swapped_before_gio_is_never_reported_in_trash() {
+        let temp = crate::platform::test_tempdir();
+        let data = temp.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let path = temp.path().join("cache-sample");
+        let original = temp.path().join("original");
+        fs::write(&path, b"original").unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-euc", "mv -- \"$ORIGINAL_PATH\" \"$HELD_PATH\"; printf replaced > \"$ORIGINAL_PATH\"; gio \"$@\"", "fixture"])
+            .env("XDG_DATA_HOME", &data)
+            .env("ORIGINAL_PATH", &path)
+            .env("HELD_PATH", &original);
+        let error = put_with(&mut command, &path, Some(&data), None).unwrap_err();
+        assert_eq!(
+            error
+                .get_ref()
+                .and_then(|error| error.downcast_ref::<Unverified>()),
+            Some(&Unverified::DifferentFile),
+        );
+        assert_eq!(fs::read(&original).unwrap(), b"original");
+        assert_eq!(
+            fs::read(data.join("Trash/files/cache-sample")).unwrap(),
+            b"replaced"
+        );
+    }
+
+    #[test]
     fn success_requires_a_new_trashinfo_for_this_path() {
         let temp = crate::platform::test_tempdir();
         let data = temp.path().join("data");
@@ -668,8 +766,11 @@ mod tests {
         fs::write(&path, b"payload").unwrap();
         let roots = trash_roots(&path, Some(&data));
         let before = trash_infos(&roots);
-        assert!(!newly_trashed(&path, 7, &roots, &before));
-        fs::write(data.join("Trash/files/cache sample"), b"payload").unwrap();
+        let original = fs::File::open(&path).unwrap();
+        assert_eq!(
+            newly_trashed(&path, &original, 7, &roots, &before).unwrap(),
+            TrashProof::Missing
+        );
         fs::write(
             data.join("Trash/info/cache sample.trashinfo"),
             format!(
@@ -678,16 +779,36 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(newly_trashed(&path, 7, &roots, &before));
-        assert!(!newly_trashed(&path, 8, &roots, &before));
-        fs::remove_file(&path).unwrap();
-        assert!(newly_trashed(&path, 7, &roots, &before));
+        fs::rename(&path, data.join("Trash/files/cache sample")).unwrap();
+        assert_eq!(
+            newly_trashed(&path, &original, 7, &roots, &before).unwrap(),
+            TrashProof::Verified
+        );
+        assert_eq!(
+            newly_trashed(&path, &original, 8, &roots, &before).unwrap(),
+            TrashProof::Different
+        );
     }
 }
 
 #[cfg(test)]
 mod policy_tests {
     use super::*;
+
+    #[test]
+    fn a_missing_source_without_proof_warns_of_possible_destruction() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("original");
+        let inspect = || missing_after_transfer(&path, io::Error::other("fixture"));
+        assert_eq!(
+            inspect()
+                .get_ref()
+                .and_then(|error| error.downcast_ref::<Unverified>()),
+            Some(&Unverified::Missing)
+        );
+        std::fs::write(&path, b"untouched").unwrap();
+        assert_eq!(inspect().to_string(), "fixture");
+    }
 
     #[test]
     fn accepts_exact_recycle_record_and_rejects_inconsistent_lengths() {

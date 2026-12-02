@@ -329,6 +329,13 @@
   "Исключения": "Exclusions",
   "Исключённые файлы и папки защищены при следующей проверке.": "Excluded files and folders are protected on subsequent scans.",
   "История Проводника и «Выполнить»": "Explorer and Run history",
+  "Путь может содержать конфиденциальные данные. Безвозвратное удаление запрещено.": "This path may contain sensitive data and is protected from permanent deletion.",
+  "Для файла без распознанного правила подтвердите полный путь отдельно.": "Confirm the entire path separately for a file without a recognized rule.",
+  "Подтвердите полные пути файлов без распознанного правила": "Confirm the full paths of files without a recognized rule",
+  "Подтвердить пути и удалить": "Confirm paths and delete",
+  "Файл восстановлен: {}": "Restored file: {}",
+  "Не удалось восстановить прерванное удаление: {error}": "Could not recover the interrupted deletion: {error}",
+  "Восстановлен": "Restored",
   "История браузеров": "Browser history",
   "История запусков недоступна. {e}": "Launch history is unavailable. {e}",
   "История и восстановление": "History & Restore",
@@ -1088,11 +1095,6 @@
   "целевой путь отсутствует": "target path is missing",
   "чтение данных Windows остановлено": "Windows data collection stopped",
   "этот ПК делится подключением или программы зависят от ICS.": "the PC shares a connection or programs depend on ICS.",
-  "Путь может содержать конфиденциальные данные. Безвозвратное удаление запрещено.": "This path may contain sensitive data and is protected from permanent deletion.",
-  "Для файла без распознанного правила подтвердите полный путь отдельно.": "Confirm the entire path separately for a file without a recognized rule.",
-  "Подтвердите полные пути файлов без распознанного правила": "Confirm the full paths of files without a recognized rule",
-  "Подтвердить пути и удалить": "Confirm paths and delete",
-  "Файл восстановлен: {}": "Restored file: {}",
-  "Не удалось восстановить прерванное удаление: {error}": "Could not recover the interrupted deletion: {error}",
-  "Восстановлен": "Restored"
+  "Исходный путь исчез, а запись в корзине не подтверждена. Файл мог быть уничтожен.": "The original path disappeared and the trash entry could not be verified. The file may have been destroyed.",
+  "Объект в корзине не совпадает с исходным файлом. Проверьте оба расположения.": "The item in the trash is not the original file. Check both locations."
 }
