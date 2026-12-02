@@ -407,7 +407,7 @@ fn recycle_item(candidate: &Candidate) -> io::Result<()> {
         recycle_decision(candidate.size(), read_policy(path)?).map_err(io::Error::other)?;
         let _confirmed = scan::checked_for_recycle(candidate)?;
         let entry = transfer
-            .RecycleItem(&item, &bin, TSF_DELETE_RECYCLE_IF_POSSIBLE)
+            .RecycleItem(&item, &bin, TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32)
             .map_err(io::Error::other)?;
         let location = entry.GetParent().map_err(io::Error::other)?;
         let size = entry
