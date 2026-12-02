@@ -1,3 +1,8 @@
+#[path = "machine.rs"]
+mod machine;
+#[path = "references.rs"]
+mod references;
+pub use machine::machine_action;
 #[path = "uninstall.rs"]
 mod uninstall;
 
@@ -62,6 +67,8 @@ pub fn scan() -> Result<Vec<RegistryEntry>, String> {
     }
     entries
         .sort_by_cached_key(|entry| (entry.uninstall.is_some(), entry.name.to_ascii_lowercase()));
+    references::scan(&paths, &mut entries);
+    entries.extend(machine::scan());
     Ok(entries)
 }
 
@@ -91,6 +98,12 @@ impl RegistryRoots {
 }
 
 pub fn clean(entries: &[RegistryEntry]) -> Result<RegistryCleanup, String> {
+    if entries
+        .iter()
+        .any(|e| e.reference.as_ref().is_some_and(|r| r.machine))
+    {
+        return machine::clean(entries);
+    }
     let (roots, backup_dir) = locations()?;
     let state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
@@ -99,6 +112,9 @@ pub fn clean(entries: &[RegistryEntry]) -> Result<RegistryCleanup, String> {
 }
 
 pub fn restore(path: &Path) -> Result<RegistryRestore, String> {
+    if let Some(id) = machine::session_id(path) {
+        return machine::restore(id);
+    }
     let (roots, directory) = locations()?;
     let state = State::open().map_err(|error| error.to_string())?;
     let _lock = state.cleanup_lock().map_err(|error| error.to_string())?;
@@ -110,7 +126,7 @@ pub fn backups() -> Result<Vec<PathBuf>, String> {
     let (_, directory) = locations()?;
     let files = match fs::read_dir(&directory) {
         Ok(files) => files,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(machine::backups()),
         Err(error) => return Err(error.to_string()),
     };
     platform::checked_directory(&directory).map_err(|error| error.to_string())?;
@@ -125,11 +141,9 @@ pub fn backups() -> Result<Vec<PathBuf>, String> {
         })
         .collect();
     backups.sort_unstable_by(|a, b| b.cmp(a));
-    Ok(backups
-        .into_iter()
-        .take(100)
-        .map(|(_, path)| path)
-        .collect())
+    let mut files: Vec<_> = backups.into_iter().take(100).map(|(_, p)| p).collect();
+    files.extend(machine::backups());
+    Ok(files)
 }
 
 fn open_root(path: &str) -> io::Result<Option<RegKey>> {
@@ -309,6 +323,7 @@ fn stale_entry(key: &RegKey, name: &str, roots: &[PathBuf]) -> Option<RegistryEn
         name: name.into(),
         path,
         uninstall: None,
+        reference: None,
     })
 }
 
@@ -415,14 +430,37 @@ fn clean_at(
     let mut verified = Vec::new();
     let mut notes = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut extra = Vec::new();
     for entry in entries {
+        if let Some(reference) = &entry.reference {
+            if entry.uninstall.is_some()
+                || !seen.insert((
+                    format!("{:?}", reference.category),
+                    reference.child.to_lowercase(),
+                    reference.value.to_lowercase(),
+                ))
+            {
+                continue;
+            }
+            match references::checked(&tx, entry, roots, false) {
+                Ok(key) => extra.push((key, entry)),
+                Err(error) => note(&mut notes, entry, &error),
+            }
+            continue;
+        }
         let uninstall_record = entry.uninstall.is_some();
         let valid = if uninstall_record {
             uninstall::valid_name(&entry.name)
         } else {
             valid_name(&entry.name)
         };
-        if !valid || !seen.insert((uninstall_record, entry.name.to_ascii_lowercase())) {
+        if !valid
+            || !seen.insert((
+                format!("{uninstall_record}"),
+                entry.name.to_ascii_lowercase(),
+                String::new(),
+            ))
+        {
             continue;
         }
         let checked = (|| {
@@ -447,6 +485,7 @@ fn clean_at(
             Err(error) => note(&mut notes, entry, &error),
         }
     }
+    verified.extend(extra);
     let count = verified.len();
     let backup = if count == 0 {
         PathBuf::new()
@@ -456,7 +495,9 @@ fn clean_at(
             verified.iter().map(|(_, entry)| (*entry).clone()).collect(),
         )?;
         for (key, entry) in verified {
-            if let Some(registration) = &entry.uninstall {
+            if let Some(reference) = &entry.reference {
+                key.delete_value(&reference.value)?;
+            } else if let Some(registration) = &entry.uninstall {
                 for value in &registration.values {
                     key.delete_value(&value.name)?;
                 }
@@ -504,7 +545,9 @@ fn save_backup(directory: &Path, entries: Vec<RegistryEntry>) -> io::Result<Path
         .prefix(BACKUP_PREFIX)
         .suffix(".tmp")
         .tempfile_in(directory)?;
-    let version = if entries.iter().any(|entry| entry.uninstall.is_some()) {
+    let version = if entries.iter().any(|entry| entry.reference.is_some()) {
+        3
+    } else if entries.iter().any(|entry| entry.uninstall.is_some()) {
         2
     } else {
         1
@@ -549,7 +592,7 @@ fn restore_at(
     file.take(MAX_BACKUP + 1).read_to_end(&mut bytes)?;
     let backup: Backup = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_BACKUP
-        || !matches!(backup.version, 1 | 2)
+        || !matches!(backup.version, 1..=3)
         || backup.entries.len() > MAX_ENTRIES
     {
         return Err(io::Error::other(
@@ -559,8 +602,10 @@ fn restore_at(
     let mut restored = 0;
     let mut notes = Vec::new();
     for entry in &backup.entries {
-        let valid = if entry.uninstall.is_some() {
-            backup.version == 2 && uninstall::valid_backup(entry, roots)
+        let valid = if entry.reference.is_some() {
+            backup.version == 3 && entry.uninstall.is_none() && references::valid(entry, roots)
+        } else if entry.uninstall.is_some() {
+            backup.version >= 2 && uninstall::valid_backup(entry, roots)
         } else {
             allowed_root(roots, &entry.name, &entry.path).is_some()
         };
@@ -572,6 +617,18 @@ fn restore_at(
     }
     for entry in &backup.entries {
         let result = (|| {
+            if let Some(r) = &entry.reference {
+                let tx = Transaction::new()?;
+                let key = references::checked(&tx, entry, roots, true)?;
+                crate::registry_values::Value {
+                    name: r.value.clone(),
+                    kind: r.kind,
+                    bytes: r.data.clone(),
+                }
+                .write(&key)?;
+                drop(key);
+                return tx.commit();
+            }
             let root = registry
                 .for_entry(entry)
                 .ok_or_else(|| io::Error::other("Раздел больше недоступен."))?;
@@ -651,6 +708,7 @@ mod tests {
             let entry = RegistryEntry {
                 name: name.into(),
                 path: self.installed.join(name),
+                reference: None,
                 uninstall: None,
             };
             let (key, _) = self.root.create_subkey(name).unwrap();
